@@ -111,6 +111,7 @@ export class CallSession {
   }
 
   #frame(frame: Int16Array): void {
+    if (this.#state === "closing") return;
     const t = this.#d.cfg.turn;
     const speech = this.#vad.process(frame);
     const copy = frame.slice();
@@ -127,7 +128,7 @@ export class CallSession {
       if (this.#preroll.length > PREROLL_MS / FRAME_MS) this.#preroll.shift();
       const busy = this.#speaking > 0 || this.#state === "speaking" || this.#state === "thinking";
       const need = busy ? t.bargeInMs : t.startSpeechMs;
-      if (this.#speechMs >= need && this.#state !== "closing") {
+      if (this.#speechMs >= need) {
         if (busy) this.#bargeIn();
         this.#inUtterance = true;
         this.#utterance = this.#preroll;

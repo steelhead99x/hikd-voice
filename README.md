@@ -107,16 +107,10 @@ WebSocket, and checks that the caller can interrupt the greeting. It writes the 
 response as a WAV and reports when the first reply frame went out. Calendar, callback
 delivery, real carrier actions, and publishing to remote relays are disabled in the rehearsal.
 
-For credential-free speech on the same machine, install PocketSphinx in a Python virtual
-environment and install eSpeak NG and FFmpeg. Start `python scripts/local-speech.py`, then use
-the following with an OpenAI-compatible model endpoint.
-
-```sh
-export ALLOW_INSECURE_LOOPBACK=true
-export STT_BASE_URL=http://127.0.0.1:44178/v1 STT_MODEL=pocketsphinx
-export TTS_BASE_URL=http://127.0.0.1:44178/v1 TTS_MODEL=espeak TTS_FORMAT=pcm TTS_SAMPLE_RATE=16000
-npm run fake-call -- /tmp/voice-demo.wav
-```
+For a fully local rehearsal, point the same variables at existing OpenAI-compatible
+STT, LLM, and TTS servers. Loopback HTTP endpoints require
+`ALLOW_INSECURE_LOOPBACK=true`. Set `TTS_FORMAT=pcm` and `TTS_SAMPLE_RATE` to
+match the provider when it streams raw mono PCM.
 
 For an encrypted native MoQ test, pass this WAV to the loopback example in the matching
 MoQ fork. Keep carrier audio in the agent, where streaming providers process it. The
