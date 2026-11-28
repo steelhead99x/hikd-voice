@@ -40,7 +40,7 @@ export interface Config {
     maxCallSeconds: number;
   };
   stt: EndpointConfig & { language?: string };
-  tts: EndpointConfig & { voice: string; sampleRate: number };
+  tts: EndpointConfig & { voice: string; sampleRate: number; format: "wav" | "pcm" };
   llm: {
     provider: LlmProvider;
     openaiCompatible?: EndpointConfig;
@@ -146,6 +146,8 @@ export function loadConfig(env: Env = process.env): Config {
     .filter(Boolean);
   for (const n of allowed) if (!/^\+\d{6,15}$/.test(n)) throw new ConfigError("ALLOWED_NUMBERS must be comma-separated E.164 numbers");
 
+  const ttsFormat = env.TTS_FORMAT ?? "wav";
+  if (ttsFormat !== "wav" && ttsFormat !== "pcm") throw new ConfigError("TTS_FORMAT must be wav or pcm");
   const moqUrl = env.MOQ_MIRROR_URL?.trim();
   return {
     port: num(env, "PORT", 8787),
@@ -175,6 +177,7 @@ export function loadConfig(env: Env = process.env): Config {
       ...endpoint(env, "TTS", allowLoopback),
       voice: env.TTS_VOICE ?? "af_heart",
       sampleRate: num(env, "TTS_SAMPLE_RATE", 24000),
+      format: ttsFormat,
     },
     llm: {
       provider,
@@ -193,7 +196,7 @@ export function loadConfig(env: Env = process.env): Config {
       vadMarginDb: num(env, "VAD_MARGIN_DB", 9),
       vadMinDbfs: num(env, "VAD_MIN_DBFS", -45),
       startSpeechMs: num(env, "TURN_START_SPEECH_MS", 120),
-      endSilenceMs: num(env, "TURN_END_SILENCE_MS", 700),
+      endSilenceMs: num(env, "TURN_END_SILENCE_MS", 260),
       bargeInMs: num(env, "BARGE_IN_MS", 250),
       maxUtteranceMs: num(env, "MAX_UTTERANCE_MS", 30_000),
     },

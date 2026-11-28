@@ -97,3 +97,52 @@ npm run typecheck && npm test
 
 ## License
 MIT
+
+### Local call rehearsal
+
+Point the STT, LLM, and TTS variables at test endpoints and run
+`npm run fake-call -- /tmp/voice-demo.wav`. The fixture generates its own carrier signing
+key, verifies that the unsigned webhook is refused, sends a signed call through the local
+WebSocket, and checks that the caller can interrupt the greeting. It writes the spoken
+response as a WAV and reports when the first reply frame went out. Calendar, callback
+delivery, real carrier actions, and publishing to remote relays are disabled in the rehearsal.
+
+For a fully local rehearsal, point the same variables at existing OpenAI-compatible
+STT, LLM, and TTS servers. Loopback HTTP endpoints require
+`ALLOW_INSECURE_LOOPBACK=true`. Set `TTS_FORMAT=pcm` and `TTS_SAMPLE_RATE` to
+match the provider when it streams raw mono PCM.
+
+For an encrypted native MoQ test, pass this WAV to the loopback example in the matching
+MoQ fork. Keep carrier audio in the agent, where streaming providers process it. The
+fork demo uses an ephemeral key to verify that a local relay can deliver the result
+without seeing the audio.
+
+## Voice rehearsal results
+
+November 28, 2026. A synthetic call through the local carrier emulator verified unsigned webhook rejection, signed call setup, greeting interruption, and outbound PCM. Local PocketSphinx and eSpeak NG handled speech, with an OpenAI-compatible instruction model for responses. The first frame went out 2.135 s after the VAD-estimated end of speech and 1.798 s after the final caller frame observed by the emulator. The latency target is 800 ms.
+
+The instruction model passed 5 of 8 scripted scenarios. Booking, callback capture, and the reply wording in the prompt-injection case need follow-up. A second local model passed 7 of 8 scripted checks, with booking still failing. The protected speech-provider benchmark awaits authorization. Clean install, package contents, build, typecheck, and all 26 tests passed.
+
+The response WAV was recovered byte for byte through the [rind-backed MoQ fork demo](https://github.com/steelhead99x/moq/tree/codex/hikd-voice-local-demo/demo/hikd-voice). Hosted key distribution, live carrier routing, and a video avatar remain pending. [Voice draft PR](https://github.com/steelhead99x/hikd-voice/pull/1) · [Private plugin PR](https://github.com/steelhead99x/moq-pro-plugin/pull/1)
+
+A follow-up rehearsal used gaming-001’s speech and instruction-model services through a
+temporary SSH tunnel. Signed carrier emulation, greeting interruption, and spoken reply
+playback passed. The final run measured 1.082 s from estimated end of speech to first
+outbound audio. A separate one-round stage benchmark estimated 811 ms. The two numbers
+measure different paths.
+
+The Job Assistant passed all eight scripted cases in the final model run with per-call
+Mastra history and simulated calendar and callback endpoints. The booking tool now requires
+a separate caller turn transcribed as “yes” before writing to the calendar. A failed callback
+delivery returns a tool error. The model still occasionally promises a callback without
+evidence about when the owner will respond. Type checking, the build, and 29 tests passed.
+
+The rehearsal used a local carrier emulator and a loopback MoQ relay. The Cloudflare
+Access route, live phone numbers, real calendar writes and callback delivery, and the hosted
+moq.pro bridge remain unverified.
+
+A later signed rehearsal measured 968 ms from estimated end of speech to first outbound
+audio. The turn trace recorded 375 ms for pause detection and transcription, 468 ms to the
+first model token, 16 ms to a speakable clause, and 108 ms from that clause to outbound
+audio. Each stage is rounded independently. A separate one-round estimate was 838 ms
+with a 60 ms assumed carrier buffer. These single runs do not establish a performance trend.

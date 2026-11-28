@@ -40,3 +40,12 @@ test("MoQ publishing fails closed without an E2EE provider", () => {
   assert.throws(() => e2eeProvider(true), E2eeUnavailableError);
   assert.equal(e2eeProvider(false), undefined);
 });
+
+test("the first clause is available even when the provider batches a sentence", () => {
+  const chunker = new SentenceChunker();
+  assert.deepEqual(chunker.push("I can check the calendar, and then offer a few open times."), ["I can check the calendar,"]);
+  assert.deepEqual(chunker.flush(), ["and then offer a few open times."]);
+  assert.deepEqual(new SentenceChunker().push("I can check the calendar, and then offer a few open times. "), [
+    "I can check the calendar,", "and then offer a few open times.",
+  ]);
+});

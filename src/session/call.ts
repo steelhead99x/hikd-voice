@@ -1,3 +1,4 @@
+import { voiceTurnContext } from "../tools/index.ts";
 /**
  * One phone call: Telnyx media in → VAD/turn-taking → STT → Mastra agent (streamed) →
  * sentence-chunked TTS → paced 20 ms frames back to Telnyx. Barge-in cancels the in-flight turn
@@ -18,6 +19,8 @@ import { SentenceChunker } from "./sentences.ts";
 export interface TurnTiming {
   endOfSpeechToTranscriptMs: number;
   transcriptToFirstTokenMs?: number;
+  firstTokenToFirstClauseMs?: number;
+  firstClauseToFirstAudioMs?: number;
   endOfSpeechToFirstAudioMs?: number;
   cancelled: boolean;
 }
@@ -47,6 +50,7 @@ type State = "idle" | "listening" | "thinking" | "speaking" | "closing" | "ended
 const STT_RATE = 16000;
 const FRAME_MS = 20;
 const PREROLL_MS = 300;
+const STT_TAIL_MS = 80;
 
 export class CallSession {
   #d: CallSessionDeps;
@@ -61,14 +65,17 @@ export class CallSession {
   #utterance: Int16Array[] = [];
   #preroll: Int16Array[] = [];
   #turn?: AbortController;
-  #out: Int16Array[] = [];
+  #turnNumber = 0;
+  #bookingReadback?: { text: string; onPlayed: () => void };
+  #out: Array<{ pcm: Int16Array; onFrame?: () => void }> = [];
+  #ttsCarry = new Int16Array(0);
   #outTimer?: ReturnType<typeof setInterval>;
   #pendingHangup = false;
   #maxTimer?: ReturnType<typeof setTimeout>;
   #frameSamples: number;
   #carry = new Int16Array(0);
-  #firstAudioAt?: number;
   #speaking = 0;
+  #generating = false;
   #queue: Promise<void> = Promise.resolve();
 
   constructor(deps: CallSessionDeps) {
@@ -88,7 +95,8 @@ export class CallSession {
     this.#state = "listening";
     this.#maxTimer = setTimeout(() => this.#timeUp(), this.#d.maxCallSeconds * 1000);
     this.#outTimer = setInterval(() => this.#pump(), FRAME_MS);
-    this.#say([this.#d.greeting], new AbortController().signal, performance.now());
+    this.#turn = new AbortController();
+    this.#say([this.#d.greeting], this.#turn.signal);
   }
 
   /** One Telnyx media payload (base64). */
@@ -108,6 +116,7 @@ export class CallSession {
   }
 
   #frame(frame: Int16Array): void {
+    if (this.#state === "closing") return;
     const t = this.#d.cfg.turn;
     const speech = this.#vad.process(frame);
     const copy = frame.slice();
@@ -122,9 +131,9 @@ export class CallSession {
     if (!this.#inUtterance) {
       this.#preroll.push(copy);
       if (this.#preroll.length > PREROLL_MS / FRAME_MS) this.#preroll.shift();
-      const busy = this.#state === "speaking" || this.#state === "thinking";
+      const busy = this.#speaking > 0 || this.#state === "speaking" || this.#state === "thinking";
       const need = busy ? t.bargeInMs : t.startSpeechMs;
-      if (this.#speechMs >= need && this.#state !== "closing") {
+      if (this.#speechMs >= need) {
         if (busy) this.#bargeIn();
         this.#inUtterance = true;
         this.#utterance = this.#preroll;
@@ -136,7 +145,8 @@ export class CallSession {
     this.#utterance.push(copy);
     const lenMs = this.#utterance.length * FRAME_MS;
     if (this.#silenceMs >= t.endSilenceMs || lenMs >= t.maxUtteranceMs) {
-      const audio = concat(this.#utterance);
+      const trim = Math.min(this.#utterance.length - 1, Math.floor(Math.max(0, this.#silenceMs - STT_TAIL_MS) / FRAME_MS));
+      const audio = concat(this.#utterance.slice(0, this.#utterance.length - trim));
       this.#utterance = [];
       this.#inUtterance = false;
       this.#speechMs = 0;
@@ -148,7 +158,11 @@ export class CallSession {
     this.#d.log("debug", "barge-in");
     this.#turn?.abort();
     this.#turn = undefined;
+    this.#generating = false;
     this.#out = [];
+    this.#ttsCarry = new Int16Array(0);
+    this.#outStarted = false;
+    this.#queue = Promise.resolve();
     this.#d.send(clearOut());
     if (!this.#pendingHangup) this.#state = "listening";
   }
@@ -157,12 +171,16 @@ export class CallSession {
     this.#turn?.abort();
     const ctl = new AbortController();
     this.#turn = ctl;
+    this.#bookingReadback = undefined;
+    this.#turnNumber++;
     this.#state = "thinking";
-    this.#firstAudioAt = undefined;
+    this.#generating = true;
     void this.#turnAsync(audio, endOfSpeech, ctl).catch((err) => {
       if (ctl.signal.aborted) return;
       this.#d.log("warn", "turn failed", { err: String((err as Error)?.message ?? err) });
-      this.#say(["Sorry, I missed that. Could you say it again?"], ctl.signal, performance.now());
+      this.#say(["Sorry, I missed that. Could you say it again?"], ctl.signal);
+    }).finally(() => {
+      if (this.#turn === ctl) this.#generating = false;
     });
   }
 
@@ -179,11 +197,20 @@ export class CallSession {
     const stream = await this.#d.agent.stream(text, {
       memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
       abortSignal: ctl.signal,
+      requestContext: voiceTurnContext(text, this.#turnNumber),
       maxSteps: 5,
       ...(this.#d.providerOptions ? { providerOptions: this.#d.providerOptions } : {}),
     });
     const chunker = new SentenceChunker();
     let firstToken: number | undefined;
+    let firstClause: number | undefined;
+    let firstAudio: number | undefined;
+    const markAudio = () => { firstAudio ??= performance.now(); };
+    const speak = (pieces: string[]) => {
+      if (pieces.length === 0) return;
+      firstClause ??= performance.now();
+      this.#say(pieces, ctl.signal, markAudio);
+    };
     let said = "";
     const reader = stream.textStream.getReader();
     try {
@@ -192,57 +219,94 @@ export class CallSession {
         if (done || ctl.signal.aborted) break;
         firstToken ??= performance.now();
         said += value;
-        const pieces = chunker.push(value);
-        if (pieces.length) this.#say(pieces, ctl.signal, endOfSpeech);
+        speak(chunker.push(value));
       }
     } finally {
       reader.releaseLock();
     }
     if (ctl.signal.aborted) return;
-    const rest = chunker.flush();
-    if (rest.length) this.#say(rest, ctl.signal, endOfSpeech);
+    speak(chunker.flush());
+    const readback = this.#bookingReadback;
+    if (readback) {
+      firstClause ??= performance.now();
+      this.#say([readback.text], ctl.signal, markAudio, readback.onPlayed);
+    }
     this.#d.log("info", "agent said", { transcript: said });
     await this.#queue;
-    this.#d.onTurn?.({
+    if (ctl.signal.aborted) return;
+    const finish = () => this.#d.onTurn?.({
       endOfSpeechToTranscriptMs: Math.round(tTranscript - endOfSpeech),
-      transcriptToFirstTokenMs: firstToken ? Math.round(firstToken - tTranscript) : undefined,
-      endOfSpeechToFirstAudioMs: this.#firstAudioAt ? Math.round(this.#firstAudioAt - endOfSpeech) : undefined,
-      cancelled: ctl.signal.aborted,
+      transcriptToFirstTokenMs: firstToken === undefined ? undefined : Math.round(firstToken - tTranscript),
+      firstTokenToFirstClauseMs: firstToken === undefined || firstClause === undefined ? undefined : Math.round(firstClause - firstToken),
+      firstClauseToFirstAudioMs: firstClause === undefined || firstAudio === undefined ? undefined : Math.round(firstAudio - firstClause),
+      endOfSpeechToFirstAudioMs: firstAudio === undefined ? undefined : Math.round(firstAudio - endOfSpeech),
+      cancelled: false,
     });
+    if (firstAudio !== undefined || !this.#out.length) finish();
+    else {
+      const frame = this.#out[0]!;
+      const before = frame.onFrame;
+      frame.onFrame = () => { before?.(); finish(); };
+    }
   }
 
-  /** Synthesize pieces in order; synthesis of piece n+1 overlaps playback of piece n. */
-  #say(pieces: string[], signal: AbortSignal, t0: number): void {
+  queueBookingReadback(turn: number, text: string, onPlayed: () => void): void {
+    if (turn === this.#turnNumber && !this.#turn?.signal.aborted) this.#bookingReadback = { text, onPlayed };
+  }
+
+  /** Synthesize in order while playback drains already queued frames. */
+  #say(pieces: string[], signal: AbortSignal, onFrame?: () => void, onPlayed?: () => void): void {
     for (const piece of pieces) {
-      const synth = this.#d.voice.synthesizePcm(piece, signal, this.#d.speaker).catch((err) => {
-        if (!signal.aborted) this.#d.log("warn", "tts failed", { err: String((err as Error)?.message ?? err) });
-        return undefined;
-      });
       this.#speaking++;
       this.#queue = this.#queue.then(async () => {
-        const r = await synth;
-        this.#speaking--;
-        if (!r || signal.aborted || this.#state === "ended") return;
-        this.#enqueue(r.pcm, r.sampleRate);
-        this.#firstAudioAt ??= performance.now();
-        void t0;
+        let finished = false;
+        let played = false;
+        const mark = onPlayed ? () => { played = true; onFrame?.(); } : onFrame;
+        try {
+          if (signal.aborted) return;
+          for await (const { pcm, sampleRate } of this.#d.voice.streamPcm(piece, signal, this.#d.speaker)) {
+            if (signal.aborted || this.#state === "ended") return;
+            this.#enqueue(pcm, sampleRate, mark);
+          }
+          finished = true;
+        } catch (err) {
+          if (!signal.aborted) this.#d.log("warn", "tts failed", { err: String((err as Error)?.message ?? err) });
+        } finally {
+          this.#speaking--;
+          if (!signal.aborted && this.#ttsCarry.length) {
+            const frame = new Int16Array(this.#frameSamples);
+            frame.set(this.#ttsCarry);
+            this.#out.push({ pcm: frame, onFrame: mark });
+            this.#ttsCarry = new Int16Array(0);
+            if (this.#state !== "closing") this.#state = "speaking";
+          }
+        }
+        if (!onPlayed || !finished || signal.aborted) return;
+        const lastFrame = this.#out.at(-1);
+        if (lastFrame && lastFrame.onFrame === mark) {
+          lastFrame.onFrame = () => { mark?.(); if (!signal.aborted) onPlayed(); };
+        } else if (played) {
+          onPlayed();
+        }
       });
     }
   }
 
-  #enqueue(pcm: Int16Array, rate: number): void {
+  #enqueue(pcm: Int16Array, rate: number, onFrame?: () => void): void {
     if (rate !== this.#ttsRate) {
+      const next = createChain(this.#d.core, rate, this.#d.codec.sampleRate);
       this.#ttsDown?.free();
-      this.#ttsDown = createChain(this.#d.core, rate, this.#d.codec.sampleRate);
+      this.#ttsDown = next;
       this.#ttsRate = rate;
     }
-    const out = this.#ttsDown!.process(pcm);
-    for (let i = 0; i < out.length; i += this.#frameSamples) {
-      const f = new Int16Array(this.#frameSamples);
-      f.set(out.subarray(i, i + this.#frameSamples));
-      this.#out.push(f);
+    const samples = this.#ttsDown!.process(pcm);
+    const out = this.#ttsCarry.length ? concat([this.#ttsCarry, samples]) : samples;
+    let offset = 0;
+    for (; offset + this.#frameSamples <= out.length; offset += this.#frameSamples) {
+      this.#out.push({ pcm: out.slice(offset, offset + this.#frameSamples), onFrame });
     }
-    if (this.#state !== "closing") this.#state = "speaking";
+    this.#ttsCarry = out.slice(offset);
+    if (this.#out.length && this.#state !== "closing") this.#state = "speaking";
   }
 
   /** Send one frame every 20 ms (three at once when starting, to cover network jitter). */
@@ -251,16 +315,17 @@ export class CallSession {
     const n = this.#out.length > 0 && this.#outStarted ? 1 : Math.min(3, this.#out.length);
     this.#outStarted = this.#out.length > 0;
     for (let i = 0; i < n; i++) {
-      const f = this.#out.shift()!;
-      this.#d.tap?.agent?.(f);
-      this.#d.send(mediaOut(this.#d.codec.encode(f)));
+      const { pcm, onFrame } = this.#out.shift()!;
+      this.#d.tap?.agent?.(pcm);
+      this.#d.send(mediaOut(this.#d.codec.encode(pcm)));
+      onFrame?.();
     }
-    if (this.#out.length === 0 && this.#speaking === 0) {
+    if (this.#out.length === 0 && this.#speaking === 0 && !this.#generating) {
       if (this.#pendingHangup) {
         this.#pendingHangup = false;
         setTimeout(() => this.#d.hangup(), 400);
         this.#state = "closing";
-      } else if (this.#state === "speaking") {
+      } else if (this.#state === "speaking" || this.#state === "thinking") {
         this.#state = "listening";
       }
     }
@@ -274,11 +339,16 @@ export class CallSession {
 
   #timeUp(): void {
     this.#turn?.abort();
+    this.#generating = false;
     this.#out = [];
+    this.#ttsCarry = new Int16Array(0);
+    this.#outStarted = false;
+    this.#queue = Promise.resolve();
     this.#d.send(clearOut());
     this.#state = "closing";
     this.#pendingHangup = true;
-    this.#say([this.#d.closing], new AbortController().signal, performance.now());
+    this.#turn = new AbortController();
+    this.#say([this.#d.closing], this.#turn.signal);
   }
 
   end(): void {

@@ -22,7 +22,7 @@ export interface SpeechEndpoint {
 
 export interface OpenAICompatibleVoiceConfig {
   listening: SpeechEndpoint & { language?: string };
-  speech: SpeechEndpoint & { voice: string; format?: "wav" | "pcm"; pcmSampleRate?: number };
+  speech: SpeechEndpoint & { voice: string; format?: "wav" | "pcm"; sampleRate?: number; pcmSampleRate?: number };
   timeoutMs?: number;
   /** Largest TTS response accepted, in bytes. */
   maxResponseBytes?: number;
@@ -99,6 +99,7 @@ export class OpenAICompatibleVoice extends MastraVoice {
     if (ep.language) form.set("language", ep.language);
     const res = await this.#fetch(`${ep.baseUrl}/audio/transcriptions`, {
       method: "POST",
+      redirect: "error",
       headers: this.#headers(ep),
       body: form,
       signal: this.#signal(signal),
@@ -108,21 +109,75 @@ export class OpenAICompatibleVoice extends MastraVoice {
     return typeof j.text === "string" ? j.text.trim() : "";
   }
 
-  /** Text-to-speech to raw mono PCM16 at the server's rate. */
-  async synthesizePcm(text: string, signal?: AbortSignal, speaker?: string): Promise<{ pcm: Int16Array; sampleRate: number }> {
+  /** Yield mono PCM as the provider sends it, with a compatibility path for WAV endpoints. */
+  async *streamPcm(text: string, signal?: AbortSignal, speaker?: string): AsyncGenerator<{ pcm: Int16Array; sampleRate: number }> {
     const ep = this.#cfg.speech;
     const format = ep.format ?? "wav";
     const res = await this.#fetch(`${ep.baseUrl}/audio/speech`, {
       method: "POST",
+      redirect: "error",
       headers: { ...this.#headers(ep), "content-type": "application/json" },
       body: JSON.stringify({ model: ep.model, input: text, voice: speaker ?? ep.voice, response_format: format }),
       signal: this.#signal(signal),
     });
     if (!res.ok) throw new Error(`tts failed: HTTP ${res.status}`);
-    const bytes = await readCapped(res, this.#cfg.maxResponseBytes ?? 20 * 1024 * 1024);
-    if (format === "pcm") return { pcm: pcm16le(bytes), sampleRate: ep.pcmSampleRate ?? 24000 };
-    const wav = decodeWav(bytes);
-    return { pcm: downmix(wav.pcm, wav.channels), sampleRate: wav.sampleRate };
+    const max = this.#cfg.maxResponseBytes ?? 20 * 1024 * 1024;
+    if (format === "wav") {
+      const wav = decodeWav(await readCapped(res, max));
+      yield { pcm: downmix(wav.pcm, wav.channels), sampleRate: wav.sampleRate };
+      return;
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error("tts returned no audio body");
+    const sampleRate = ep.sampleRate ?? ep.pcmSampleRate ?? 24000;
+    let pendingByte: number | undefined;
+    let total = 0;
+    let done = false;
+    try {
+      if (Number(res.headers.get("content-length")) > max) throw new Error("response too large");
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          done = true;
+          break;
+        }
+        total += chunk.value.length;
+        if (total > max) throw new Error("response too large");
+        if (!chunk.value.length) continue;
+        let bytes = chunk.value;
+        if (pendingByte !== undefined) {
+          bytes = new Uint8Array(chunk.value.length + 1);
+          bytes[0] = pendingByte;
+          bytes.set(chunk.value, 1);
+        }
+        pendingByte = bytes.length % 2 ? bytes[bytes.length - 1] : undefined;
+        if (bytes.length >= 2) yield { pcm: pcm16le(bytes), sampleRate };
+      }
+      if (pendingByte !== undefined || total === 0) throw new Error("incomplete PCM response");
+    } finally {
+      if (!done) await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  /** Collect a complete phrase for callers that need one PCM array. */
+  async synthesizePcm(text: string, signal?: AbortSignal, speaker?: string): Promise<{ pcm: Int16Array; sampleRate: number }> {
+    const parts: Int16Array[] = [];
+    let sampleRate = 0;
+    let samples = 0;
+    for await (const chunk of this.streamPcm(text, signal, speaker)) {
+      sampleRate = chunk.sampleRate;
+      samples += chunk.pcm.length;
+      parts.push(chunk.pcm);
+    }
+    const pcm = new Int16Array(samples);
+    let offset = 0;
+    for (const part of parts) {
+      pcm.set(part, offset);
+      offset += part.length;
+    }
+    return { pcm, sampleRate };
   }
 
   // ---- MastraVoice interface ----

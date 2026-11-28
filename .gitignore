@@ -1,9 +1,10 @@
 node_modules/
 dist/
 target/
-data/
+/data/
 .env
 .env.*
 !.env.example
 *.db
 *.db-*
+/voice-demo.wav

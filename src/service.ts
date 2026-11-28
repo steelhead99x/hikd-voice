@@ -204,6 +204,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         notes: cfg.notes ? { ...cfg.notes, fetch: opts.fetch } : undefined,
         profile: async () => ctxLines.join("\n"),
         endCall: () => session?.requestHangup(),
+        readBookingProposal: (turn, text, onPlayed) => session?.queueBookingReadback(turn, text, onPlayed),
       },
       cfg.allowedTools,
     );
