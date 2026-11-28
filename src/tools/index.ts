@@ -4,6 +4,7 @@
  * tools a template allowlists (intersected with ALLOWED_TOOLS) exist for that call at all. Nothing
  * here runs commands, fetches caller-supplied URLs or reads files.
  */
+import { RequestContext } from "@mastra/core/request-context";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { describeSlot, type CalendarClient, type Slot } from "../calendar/client.ts";
@@ -24,6 +25,15 @@ export interface CallToolContext {
   /** Ask the session to hang up after the current utterance finishes playing. */
   endCall: (reason: string) => void;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
+}
+
+const BOOKING_CONFIRMATION = "hikdBookingConfirmation";
+
+/** Authorization comes from the caller's turn, never from model-supplied tool arguments. */
+export function voiceTurnContext(transcript: string): RequestContext {
+  const context = new RequestContext();
+  context.set(BOOKING_CONFIRMATION, /^yes[.!]?$/i.test(transcript.trim()));
+  return context;
 }
 
 const EMAIL = z.string().trim().toLowerCase().email().max(254);
@@ -79,10 +89,14 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         notes: z.string().trim().max(500).optional(),
         confirmedWithCaller: z.literal(true),
       }),
-      execute: async (input) => {
+      execute: async (input, context) => {
         if (!ctx.calendar) return fail("calendar_not_configured");
         if (bookings >= 2) return fail("booking_limit_reached");
         if (!lastSlots.some((s) => s.slotId === input.slotId && s.startAt === input.startAt)) return fail("time_not_offered");
+        if (context?.abortSignal?.aborted || context?.requestContext?.get(BOOKING_CONFIRMATION) !== true) {
+          return fail("need_explicit_confirmation");
+        }
+        context.requestContext.set(BOOKING_CONFIRMATION, false);
         bookings++;
         try {
           const r = await ctx.calendar.book({
@@ -127,9 +141,9 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
             callerId: ctx.callerE164,
             at: new Date().toISOString(),
           });
-          return { ok: true as const, delivered: sent };
+          return sent ? { ok: true as const, delivered: true } : fail("message_delivery_failed");
         } catch {
-          return { ok: true as const, delivered: false };
+          return fail("message_delivery_failed");
         }
       },
     }),

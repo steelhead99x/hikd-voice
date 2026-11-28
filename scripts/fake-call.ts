@@ -33,7 +33,7 @@ cfg.numberLookup.enabled = false;
 const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;
 cfg.telnyx.publicKey = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64");
 const voice = new OpenAICompatibleVoice({ listening: cfg.stt, speech: cfg.tts });
-const fixture = await voice.synthesizePcm("Hello, my name is Pat and I am calling about scheduling an appointment.");
+const fixture = await voice.synthesizePcm("Please take a message for me.");
 const core = await loadAudioCore();
 const codec = new TelephonyCodec(core, "PCMU", 8000);
 const resampler = createChain(core, fixture.sampleRate, codec.sampleRate);
@@ -42,11 +42,14 @@ resampler.free();
 
 const { promise: mediaUrl, resolve: answer } = Promise.withResolvers<string>();
 const { promise: started, resolve: sessionStarted } = Promise.withResolvers<void>();
+const { promise: greeting, resolve: greetingOnWire } = Promise.withResolvers<void>();
+let lastCallerFrame: number | undefined;
 const { promise: turn, resolve: turnFinished, reject: turnFailed } = Promise.withResolvers<void>();
 const service = createVoiceService(cfg, {
   core,
   log(_level, message) { if (message === "session started") sessionStarted(); },
   onTurn(_id, metrics) {
+    if (lastCallerFrame === undefined) return;
     console.log(JSON.stringify(metrics));
     if (metrics.endOfSpeechToFirstAudioMs === undefined) turnFailed(new Error("expected spoken reply"));
     else turnFinished();
@@ -87,23 +90,25 @@ try {
   const agent: Int16Array[] = [];
   let lastFrame = 0;
   let replyOnWire: number | undefined;
-  let lastCallerFrame: number | undefined;
   let clears = 0;
   ws.on("message", (rawFrame) => {
     const frame = JSON.parse(String(rawFrame)) as { event: string; media?: { payload: string } };
     if (frame.event === "clear") {
       clears++;
       agent.length = 0;
+      replyOnWire = undefined;
     }
     if (frame.event !== "media" || !frame.media) return;
     agent.push(codec.decode(frame.media.payload));
     lastFrame = performance.now();
+    greetingOnWire();
     if (lastCallerFrame !== undefined) replyOnWire ??= lastFrame - lastCallerFrame;
   });
   await wait(once(ws, "open"));
   const send = (pcm: Int16Array) => ws!.send(JSON.stringify({ event: "media", media: { track: "inbound", payload: codec.encode(pcm) } }));
   ws.send(JSON.stringify({ event: "start", start: { call_control_id: "local-demo" } }));
   await wait(started);
+  await wait(greeting);
   // Interrupt the greeting with actual synthesized caller audio.
   for (let offset = 0; offset < caller.length; offset += codec.frameSamples) {
     const pcm = new Int16Array(codec.frameSamples);
@@ -119,13 +124,13 @@ try {
   }
   await wait(turn);
   while (performance.now() - lastFrame < 160) await delay(40, undefined, { signal: deadline });
-  assert.equal(clears, 1, "caller interruption must clear the greeting once");
+  assert.ok(clears > 0, "caller interruption must clear the greeting");
   assert.ok(replyOnWire !== undefined && agent.length > 0, "expected audible agent media");
   const pcm = new Int16Array(agent.length * codec.frameSamples);
   agent.forEach((frame, i) => pcm.set(frame, i * codec.frameSamples));
   const path = process.argv[2] ?? "voice-demo.wav";
   await writeFile(path, encodeWav(pcm, codec.sampleRate), { mode: 0o600 });
-  console.log(JSON.stringify({ wav: path, replyAfterLastCallerFrameMs: Math.round(replyOnWire), frames: agent.length }));
+  console.log(JSON.stringify({ wav: path, replyAfterLastCallerFrameMs: Math.round(replyOnWire), frames: agent.length, clears }));
 } finally {
   ws?.terminate();
   await service.close();

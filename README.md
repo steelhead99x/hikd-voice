@@ -124,3 +124,19 @@ November 28, 2026. A synthetic call through the local carrier emulator verified 
 The instruction model passed 5 of 8 scripted scenarios. Booking, callback capture, and the reply wording in the prompt-injection case need follow-up. A second local model passed 7 of 8 scripted checks, with booking still failing. The protected speech-provider benchmark awaits authorization. Clean install, package contents, build, typecheck, and all 26 tests passed.
 
 The response WAV was recovered byte for byte through the [rind-backed MoQ fork demo](https://github.com/steelhead99x/moq/tree/codex/hikd-voice-local-demo/demo/hikd-voice). Hosted key distribution, live carrier routing, and a video avatar remain pending. [Voice draft PR](https://github.com/steelhead99x/hikd-voice/pull/1) · [Private plugin PR](https://github.com/steelhead99x/moq-pro-plugin/pull/1)
+
+A follow-up rehearsal used gaming-001’s speech and instruction-model services through a
+temporary SSH tunnel. Signed carrier emulation, greeting interruption, and spoken reply
+playback passed. The final run measured 1.082 s from estimated end of speech to first
+outbound audio. A separate one-round stage benchmark estimated 811 ms. The two numbers
+measure different paths.
+
+The Job Assistant passed all eight scripted cases in the final model run with per-call
+Mastra history and simulated calendar and callback endpoints. The booking tool now requires
+a separate caller turn transcribed as “yes” before writing to the calendar. A failed callback
+delivery returns a tool error. The model still occasionally promises a callback without
+evidence about when the owner will respond. Type checking, the build, and 29 tests passed.
+
+The rehearsal used a local carrier emulator and a loopback MoQ relay. The Cloudflare
+Access route, live phone numbers, real calendar writes and callback delivery, and the hosted
+moq.pro bridge remain unverified.

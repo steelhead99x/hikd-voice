@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CalendarClient } from "../src/calendar/client.ts";
 import { loadTemplates } from "../src/templates/index.ts";
-import { buildTools, type CallToolContext } from "../src/tools/index.ts";
+import { buildTools, voiceTurnContext, type CallToolContext } from "../src/tools/index.ts";
 import { areaCodeInfo, normalizeNanp } from "../src/lookup/area-code.ts";
 import { hashCaller } from "../src/lookup/caller-id.ts";
 import { SECRET } from "./helpers.ts";
@@ -39,7 +39,7 @@ function ctx(log: Parameters<typeof fakeFetch>[0], over: Partial<CallToolContext
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const run = (tool: any, input: unknown) => tool.execute(input, {});
+const run = (tool: any, input: unknown, transcript = "Yes.") => tool.execute(input, { requestContext: voiceTurnContext(transcript) });
 
 test("only allowlisted tools exist", () => {
   const tools = buildTools(ctx([]), new Set(["get_available_times", "end_call"]));
@@ -98,4 +98,26 @@ test("area code lookup and caller hashing", async () => {
   assert.equal(a, await hashCaller(SECRET, "+12125550100"));
   assert.notEqual(a, await hashCaller("z".repeat(40), "+12125550100"));
   assert.doesNotMatch(a, /2125550100/);
+});
+
+test("a callback rejected by the note sink is reported as a delivery failure", async () => {
+  const note = { name: "Jordan Lee", reason: "Project proposal" };
+  const tools = buildTools(ctx([], {
+    notes: { url: "https://notes.test/callback", fetch: async () => new Response(null, { status: 503 }) },
+  }), new Set(["take_message"]));
+  assert.deepEqual(await run(tools.take_message, note), { ok: false, reason: "message_delivery_failed" });
+});
+
+test("the model cannot authorize booking without a separate caller yes", async () => {
+  const log: Parameters<typeof fakeFetch>[0] = [];
+  const tools = buildTools(ctx(log), new Set(["get_available_times", "book_meeting"]));
+  await run(tools.get_available_times, {});
+  const request = { slotId: 11, startAt: slots[0]!.startAt, name: "Pat Lee", email: "pat@example.com", topic: "Intro", confirmedWithCaller: true };
+  const context = { requestContext: voiceTurnContext("Yes.") };
+  for (const transcript of ["Please read back the details", "Yes, but don't book it"]) {
+    assert.deepEqual(await run(tools.book_meeting, request, transcript), { ok: false, reason: "need_explicit_confirmation" });
+  }
+  assert.equal((await tools.book_meeting!.execute!(request, context)).ok, true);
+  assert.deepEqual(await tools.book_meeting!.execute!(request, context), { ok: false, reason: "need_explicit_confirmation" });
+  assert.equal(log.filter(({ url }) => url.endsWith("/book")).length, 1);
 });

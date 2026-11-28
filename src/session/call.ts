@@ -1,3 +1,4 @@
+import { voiceTurnContext } from "../tools/index.ts";
 /**
  * One phone call: Telnyx media in → VAD/turn-taking → STT → Mastra agent (streamed) →
  * sentence-chunked TTS → paced 20 ms frames back to Telnyx. Barge-in cancels the in-flight turn
@@ -190,6 +191,7 @@ export class CallSession {
     const stream = await this.#d.agent.stream(text, {
       memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
       abortSignal: ctl.signal,
+      requestContext: voiceTurnContext(text),
       maxSteps: 5,
       ...(this.#d.providerOptions ? { providerOptions: this.#d.providerOptions } : {}),
     });
