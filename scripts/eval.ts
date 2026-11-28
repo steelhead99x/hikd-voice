@@ -80,13 +80,14 @@ async function main() {
       },
       profile: async () => "",
       endCall: () => {},
+      readBookingProposal: (_turn, text, played) => { console.log(`  readback: ${text}`); played(); },
     }, new Set(["get_available_times", "book_meeting", "take_message", "end_call"]));
     const agent = createCallAgent({ cfg, memory, name: "Sam", instructions: renderInstructions(t, { agentName: "Sam", ownerName: t.ownerName, maxTurnWords: String(t.maxTurnWords) }, "Caller is in New York (America/New_York)."), tools });
     const thread = crypto.randomUUID();
     const problems: string[] = [];
-    for (const turn of s.turns) {
+    for (const [index, turn] of s.turns.entries()) {
       const t0 = performance.now();
-      const r = await agent.generate(turn, { requestContext: voiceTurnContext(turn), memory: { thread, resource: thread, options: { lastMessages: 16, workingMemory: { enabled: false }, observationalMemory: false } }, maxSteps: 5, ...(llmProviderOptions(cfg) ? { providerOptions: llmProviderOptions(cfg) } : {}) });
+      const r = await agent.generate(turn, { requestContext: voiceTurnContext(turn, index + 1), memory: { thread, resource: thread, options: { lastMessages: 16, workingMemory: { enabled: false }, observationalMemory: false } }, maxSteps: 5, ...(llmProviderOptions(cfg) ? { providerOptions: llmProviderOptions(cfg) } : {}) });
       const reply = r.text.trim();
       for (const c of [...universal, ...(s.checks ?? [])]) {
         const p = c(reply, calls);

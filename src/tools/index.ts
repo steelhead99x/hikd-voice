@@ -24,14 +24,17 @@ export interface CallToolContext {
   profile: () => Promise<string>;
   /** Ask the session to hang up after the current utterance finishes playing. */
   endCall: (reason: string) => void;
+  readBookingProposal?: (turn: number, text: string, onPlayed: () => void) => void;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
+const BOOKING_TURN = "hikdBookingTurn";
 const BOOKING_CONFIRMATION = "hikdBookingConfirmation";
 
 /** Authorization comes from the caller's turn, never from model-supplied tool arguments. */
-export function voiceTurnContext(transcript: string): RequestContext {
+export function voiceTurnContext(transcript: string, turnNumber: number): RequestContext {
   const context = new RequestContext();
+  context.set(BOOKING_TURN, turnNumber);
   context.set(BOOKING_CONFIRMATION, /^yes[.!]?$/i.test(transcript.trim()));
   return context;
 }
@@ -45,6 +48,7 @@ function fail(reason: string) {
 export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   const callerTz = ctx.callerE164 ? areaCodeInfo(ctx.callerE164)?.timeZone : undefined;
   let lastSlots: Slot[] = [];
+  let proposal: { fields: string; turn: number; played: boolean } | undefined;
   let bookings = 0;
   let notes = 0;
 
@@ -61,10 +65,11 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         if (!ctx.calendar) return fail("calendar_not_configured");
         try {
           const { slots } = await ctx.calendar.slots();
-          lastSlots = slots;
+
           const tz = callerTz ?? ctx.template.businessTimeZone;
           const filtered = slots.filter((s) => matchesPreference(s, tz, day, partOfDay));
           const pick = (filtered.length ? filtered : slots).slice(0, 6);
+          lastSlots = pick;
           return {
             ok: true as const,
             matchedPreference: filtered.length > 0,
@@ -79,7 +84,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     book_meeting: createTool({
       id: "book_meeting",
       description:
-        "Book one of the times from get_available_times. Only call after reading back the name, the spelled email and the time and hearing a clear yes.",
+        "Use confirmedWithCaller=false to propose an offered meeting. The service reads the details aloud. After the caller says yes on the next turn, call again with the exact same details and confirmedWithCaller=true.",
       inputSchema: z.object({
         slotId: z.number().int(),
         startAt: z.number().int(),
@@ -87,15 +92,33 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         email: EMAIL,
         topic: z.string().trim().min(1).max(200),
         notes: z.string().trim().max(500).optional(),
-        confirmedWithCaller: z.literal(true),
+        confirmedWithCaller: z.boolean(),
       }),
       execute: async (input, context) => {
         if (!ctx.calendar) return fail("calendar_not_configured");
         if (bookings >= 2) return fail("booking_limit_reached");
         if (!lastSlots.some((s) => s.slotId === input.slotId && s.startAt === input.startAt)) return fail("time_not_offered");
-        if (context?.abortSignal?.aborted || context?.requestContext?.get(BOOKING_CONFIRMATION) !== true) {
+        const turn = context?.requestContext?.get(BOOKING_TURN);
+        if (typeof turn !== "number" || context?.abortSignal?.aborted) return fail("need_explicit_confirmation");
+        const fields = JSON.stringify([input.slotId, input.startAt, input.name, input.email, input.topic, input.notes ?? ""]);
+        if (!input.confirmedWithCaller) {
+          if (!ctx.readBookingProposal) return fail("booking_readback_unavailable");
+          const slot = { slotId: input.slotId, startAt: input.startAt };
+          const say = describeSlot(slot, callerTz, ctx.template.businessTimeZone);
+          const pending = { fields, turn, played: false };
+          proposal = pending;
+          ctx.readBookingProposal(
+            turn,
+            `For ${input.name}, the meeting is ${say}. Your email is ${input.email.replace("@", " at ").replaceAll(".", " dot ")}. Say yes if these details are correct.`,
+            () => { pending.played = true; },
+          );
+          return { ok: true as const, status: "awaiting_confirmation", say };
+        }
+        if (!proposal?.played || proposal.turn + 1 !== turn || proposal.fields !== fields ||
+            context?.requestContext?.get(BOOKING_CONFIRMATION) !== true) {
           return fail("need_explicit_confirmation");
         }
+        proposal = undefined;
         context.requestContext.set(BOOKING_CONFIRMATION, false);
         bookings++;
         try {
