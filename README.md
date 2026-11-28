@@ -140,3 +140,9 @@ evidence about when the owner will respond. Type checking, the build, and 29 tes
 The rehearsal used a local carrier emulator and a loopback MoQ relay. The Cloudflare
 Access route, live phone numbers, real calendar writes and callback delivery, and the hosted
 moq.pro bridge remain unverified.
+
+A later signed rehearsal measured 968 ms from estimated end of speech to first outbound
+audio. The turn trace recorded 375 ms for pause detection and transcription, 468 ms to the
+first model token, 16 ms to a speakable clause, and 108 ms from that clause to outbound
+audio. Each stage is rounded independently. A separate one-round estimate was 838 ms
+with a 60 ms assumed carrier buffer. These single runs do not establish a performance trend.

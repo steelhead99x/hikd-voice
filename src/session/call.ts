@@ -19,6 +19,8 @@ import { SentenceChunker } from "./sentences.ts";
 export interface TurnTiming {
   endOfSpeechToTranscriptMs: number;
   transcriptToFirstTokenMs?: number;
+  firstTokenToFirstClauseMs?: number;
+  firstClauseToFirstAudioMs?: number;
   endOfSpeechToFirstAudioMs?: number;
   cancelled: boolean;
 }
@@ -197,8 +199,14 @@ export class CallSession {
     });
     const chunker = new SentenceChunker();
     let firstToken: number | undefined;
+    let firstClause: number | undefined;
     let firstAudio: number | undefined;
     const markAudio = () => { firstAudio ??= performance.now(); };
+    const speak = (pieces: string[]) => {
+      if (pieces.length === 0) return;
+      firstClause ??= performance.now();
+      this.#say(pieces, ctl.signal, markAudio);
+    };
     let said = "";
     const reader = stream.textStream.getReader();
     try {
@@ -207,21 +215,21 @@ export class CallSession {
         if (done || ctl.signal.aborted) break;
         firstToken ??= performance.now();
         said += value;
-        const pieces = chunker.push(value);
-        if (pieces.length) this.#say(pieces, ctl.signal, markAudio);
+        speak(chunker.push(value));
       }
     } finally {
       reader.releaseLock();
     }
     if (ctl.signal.aborted) return;
-    const rest = chunker.flush();
-    if (rest.length) this.#say(rest, ctl.signal, markAudio);
+    speak(chunker.flush());
     this.#d.log("info", "agent said", { transcript: said });
     await this.#queue;
     if (ctl.signal.aborted) return;
     const finish = () => this.#d.onTurn?.({
       endOfSpeechToTranscriptMs: Math.round(tTranscript - endOfSpeech),
-      transcriptToFirstTokenMs: firstToken ? Math.round(firstToken - tTranscript) : undefined,
+      transcriptToFirstTokenMs: firstToken === undefined ? undefined : Math.round(firstToken - tTranscript),
+      firstTokenToFirstClauseMs: firstToken === undefined || firstClause === undefined ? undefined : Math.round(firstClause - firstToken),
+      firstClauseToFirstAudioMs: firstClause === undefined || firstAudio === undefined ? undefined : Math.round(firstAudio - firstClause),
       endOfSpeechToFirstAudioMs: firstAudio === undefined ? undefined : Math.round(firstAudio - endOfSpeech),
       cancelled: false,
     });
