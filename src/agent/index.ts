@@ -1,0 +1,41 @@
+/**
+ * The Mastra agent for one call. A fresh Agent per call keeps tools bound to that caller; the
+ * Memory instance is shared. The LLM is any OpenAI-compatible server (local vLLM, llama.cpp,
+ * Ollama...) or xAI Grok when LLM_PROVIDER=xai.
+ */
+import { Agent } from "@mastra/core/agent";
+import type { Memory } from "@mastra/memory";
+import type { Config } from "../config.ts";
+import { modelConfig } from "../memory/index.ts";
+
+export function llmModel(cfg: Config) {
+  if (cfg.llm.provider === "xai" && cfg.llm.xai) {
+    return { id: `xai/${cfg.llm.xai.model}` as const, apiKey: cfg.llm.xai.apiKey };
+  }
+  if (!cfg.llm.openaiCompatible) throw new Error("LLM is not configured");
+  return modelConfig(cfg.llm.openaiCompatible, "local");
+}
+
+/** Provider options for a turn. xAI reasoning effort only applies to models that accept it. */
+export function llmProviderOptions(cfg: Config): Record<string, Record<string, string>> | undefined {
+  if (cfg.llm.provider === "xai" && cfg.llm.xai) return { xai: { reasoningEffort: cfg.llm.xai.reasoningEffort } };
+  return undefined;
+}
+
+export function createCallAgent(opts: {
+  cfg: Config;
+  name: string;
+  instructions: string;
+  tools: Record<string, unknown>;
+  memory?: Memory;
+}): Agent {
+  return new Agent({
+    id: "phone-agent",
+    name: opts.name,
+    instructions: opts.instructions,
+    model: llmModel(opts.cfg),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    tools: opts.tools as any,
+    ...(opts.memory ? { memory: opts.memory } : {}),
+  });
+}

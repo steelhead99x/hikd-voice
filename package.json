@@ -1,0 +1,74 @@
+{
+  "name": "hikd-voice",
+  "version": "0.1.0",
+  "description": "A fast, self-hostable phone voice agent: Telnyx media streams in, Mastra agent with memory and tools, OpenAI-compatible STT/LLM/TTS out. Rust audio core, TypeScript everywhere else.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "bin": {
+    "hikd-voice": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./edge": {
+      "types": "./dist/edge.d.ts",
+      "default": "./dist/edge.js"
+    },
+    "./wasm/hikd_audio.wasm": "./wasm/hikd_audio.wasm"
+  },
+  "files": [
+    "dist",
+    "wasm",
+    "templates",
+    "policies/example.md",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    ".env.example"
+  ],
+  "scripts": {
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown -p hikd-audio && node scripts/copy-wasm.mjs",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --import tsx --test test/*.test.ts",
+    "start": "node dist/cli.js",
+    "dev": "node --import tsx src/cli.ts",
+    "bench": "node --import tsx scripts/bench.ts",
+    "fake-call": "node --import tsx scripts/fake-call.ts",
+    "eval": "node --import tsx scripts/eval.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.96",
+    "@mastra/core": "^1.86.0",
+    "@mastra/libsql": "latest",
+    "@mastra/memory": "latest",
+    "ws": "^8.18.3",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/steelhead99x/hikd-voice.git"
+  },
+  "keywords": [
+    "voice-agent",
+    "telnyx",
+    "mastra",
+    "telephony",
+    "speech",
+    "wasm"
+  ]
+}

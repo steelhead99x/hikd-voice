@@ -1,0 +1,48 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BUILTIN_TEMPLATE_DIR, loadTemplates, parseNumberBindings, pickRandom, renderInstructions } from "../src/templates/index.ts";
+
+test("built-in job-assistant template loads and is generic", () => {
+  const t = loadTemplates().get("job-assistant")!;
+  assert.ok(t);
+  assert.ok(t.voices.length >= 3);
+  assert.ok(t.tools.includes("book_meeting"));
+  const text = t.instructions + JSON.stringify(t);
+  assert.doesNotMatch(text, /\+1\s?\(?\d{3}\)?[\s-]?\d{3}/, "no phone numbers");
+  assert.doesNotMatch(text, /https?:\/\/|@[a-z0-9-]+\.[a-z]/i, "no URLs or emails");
+});
+
+test("overlay merges json, replaces instructions, accumulates policy", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tpl-"));
+  mkdirSync(join(dir, "job-assistant"));
+  writeFileSync(join(dir, "job-assistant", "template.json"), JSON.stringify({ ownerName: "Alex", voices: ["v1"] }));
+  writeFileSync(join(dir, "job-assistant", "policy.md"), "Never mention the weather to {ownerName}'s callers.");
+  const t = loadTemplates([BUILTIN_TEMPLATE_DIR, dir]).get("job-assistant")!;
+  assert.equal(t.ownerName, "Alex");
+  assert.deepEqual(t.voices, ["v1"]);
+  assert.ok(t.tools.includes("take_message"), "unset keys inherited");
+  const prompt = renderInstructions(t, { ownerName: "Alex", agentName: "Sam", maxTurnWords: "40" }, "Caller is in Ohio.");
+  assert.match(prompt, /# Owner policy\nNever mention the weather to Alex's callers/);
+  assert.match(prompt, /Private caller context/);
+  assert.doesNotMatch(prompt, /\{ownerName\}/);
+});
+
+test("unknown tools and bad ids are rejected", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tpl-"));
+  mkdirSync(join(dir, "evil"));
+  writeFileSync(join(dir, "evil", "template.json"), JSON.stringify({ tools: ["run_shell"] }));
+  writeFileSync(join(dir, "evil", "instructions.md"), "hi");
+  assert.throws(() => loadTemplates([dir]), /unknown tool run_shell/);
+  assert.throws(() => parseNumberBindings("+1555=../etc"), /NUMBER_TEMPLATES/);
+});
+
+test("random voice is from the pool and roughly uniform", () => {
+  const pool = ["a", "b", "c"];
+  const counts = { a: 0, b: 0, c: 0 } as Record<string, number>;
+  for (let i = 0; i < 3000; i++) counts[pickRandom(pool)!]!++;
+  for (const k of pool) assert.ok(counts[k]! > 800, `${k}: ${counts[k]}`);
+  assert.equal(pickRandom([]), undefined);
+});

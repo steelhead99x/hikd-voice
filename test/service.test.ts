@@ -1,0 +1,108 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import WebSocket from "ws";
+import { createVoiceService } from "../src/service.ts";
+import { TelnyxClient } from "../src/telnyx/client.ts";
+import { baseEnv, ed25519Pair } from "./helpers.ts";
+import { loadConfig } from "../src/config.ts";
+
+const DID = "+15550001111";
+
+async function setup(extra: Record<string, string> = {}) {
+  const { pub, sign } = await ed25519Pair();
+  const cfg = loadConfig(baseEnv({ TELNYX_PUBLIC_KEY: pub, ALLOWED_NUMBERS: DID, PORT: "0", HOST: "127.0.0.1", ...extra }));
+  const actions: { action: string; body: Record<string, unknown> }[] = [];
+  const fakeFetch = (async (url: string, init?: RequestInit) => {
+    actions.push({ action: String(url).split("/actions/")[1] ?? String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+    return Response.json({ data: {} });
+  }) as typeof fetch;
+  const logs: string[] = [];
+  const svc = createVoiceService(cfg, {
+    telnyx: new TelnyxClient("KEY", "https://telnyx.test/v2", fakeFetch),
+    log: (_l, msg, f) => logs.push(`${msg} ${JSON.stringify(f ?? {})}`),
+  });
+  const signed = async (body: object) => {
+    const raw = JSON.stringify(body);
+    const ts = String(Math.floor(Date.now() / 1000));
+    return { raw, headers: { "telnyx-signature-ed25519": await sign(ts, raw), "telnyx-timestamp": ts } };
+  };
+  return { svc, cfg, actions, logs, signed };
+}
+
+const initiated = (id: string, to = DID, from = "+12125550100", eventId = crypto.randomUUID()) => ({
+  data: { id: eventId, event_type: "call.initiated", payload: { call_control_id: id, direction: "incoming", from, to } },
+});
+const tick = () => new Promise((r) => setTimeout(r, 30));
+
+test("unsigned, tampered and replayed webhooks are rejected", async () => {
+  const { svc, signed, actions } = await setup();
+  const { raw, headers } = await signed(initiated("c1"));
+  assert.equal((await svc.handleWebhook(raw, {})).status, 401);
+  assert.equal((await svc.handleWebhook(raw.replace("c1", "c2"), headers)).status, 401);
+  const old = { ...headers, "telnyx-timestamp": String(Math.floor(Date.now() / 1000) - 3600) };
+  assert.equal((await svc.handleWebhook(raw, old)).status, 401);
+  await tick();
+  assert.equal(actions.length, 0);
+});
+
+test("calls to numbers off the allowlist are rejected, allowed ones answered with a per-call token", async () => {
+  const { svc, signed, actions } = await setup();
+  const bad = await signed(initiated("c-bad", "+15559999999"));
+  assert.equal((await svc.handleWebhook(bad.raw, bad.headers)).status, 200);
+  const good = await signed(initiated("c-good"));
+  assert.equal((await svc.handleWebhook(good.raw, good.headers)).status, 200);
+  assert.equal((await svc.handleWebhook(good.raw, good.headers)).body, "duplicate");
+  await tick();
+  assert.deepEqual(actions.map((a) => a.action), ["reject", "answer"]);
+  const url = new URL(String(actions[1]!.body.stream_url));
+  assert.equal(url.searchParams.get("call"), "c-good");
+  assert.match(url.searchParams.get("token") ?? "", /^v1\.\d+\./);
+  assert.equal(actions[1]!.body.stream_bidirectional_mode, "rtp");
+});
+
+test("per-caller rate limit and concurrency cap", async () => {
+  const { svc, signed, actions } = await setup({ CALLS_PER_MINUTE_PER_CALLER: "1", MAX_CONCURRENT_CALLS: "2" });
+  for (const id of ["a", "b"]) {
+    const s = await signed(initiated(id));
+    await svc.handleWebhook(s.raw, s.headers);
+    await tick();
+  }
+  assert.deepEqual(actions.map((a) => a.action), ["answer", "reject"]);
+  for (const [id, from] of [["c", "+13125550100"], ["d", "+14155550100"]] as const) {
+    const s = await signed(initiated(id, DID, from));
+    await svc.handleWebhook(s.raw, s.headers);
+    await tick();
+  }
+  assert.equal(actions.at(-1)!.action, "reject", "third concurrent call is busy");
+});
+
+test("media socket needs a valid token for a live call", async () => {
+  const { svc, signed, actions } = await setup();
+  const server = await svc.listen();
+  const port = (server.address() as AddressInfo).port;
+  const s = await signed(initiated("c-ws"));
+  await svc.handleWebhook(s.raw, s.headers);
+  await tick();
+  const good = new URL(String(actions[0]!.body.stream_url));
+  const attempt = (q: string) =>
+    new Promise<string>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/telnyx/media${q}`);
+      ws.on("open", () => {
+        ws.close();
+        resolve("open");
+      });
+      ws.on("error", () => resolve("rejected"));
+      ws.on("unexpected-response", () => resolve("rejected"));
+    });
+  assert.equal(await attempt(""), "rejected");
+  assert.equal(await attempt(`?call=c-ws&token=v1.1.x.y`), "rejected");
+  assert.equal(await attempt(`?call=other&token=${good.searchParams.get("token")}`), "rejected");
+  assert.equal(await attempt(good.search), "open");
+  await tick();
+  const hang = await signed({ data: { id: "h1", event_type: "call.hangup", payload: { call_control_id: "c-ws" } } });
+  await svc.handleWebhook(hang.raw, hang.headers);
+  await tick();
+  assert.equal(await attempt(good.search), "rejected", "no reconnect after hangup");
+  await svc.close();
+});

@@ -1,0 +1,11 @@
+[package]
+name = "hikd-audio"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Telephony audio hot path for hikd-voice: G.711, L16, integer resampling, framing and voice activity detection. Builds to a dependency-free wasm32 module."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]

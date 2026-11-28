@@ -1,0 +1,358 @@
+/**
+ * The deployable service: one HTTP server with
+ *   POST /telnyx/webhook   Telnyx Call Control events (Ed25519-verified)
+ *   GET  /telnyx/media     WebSocket upgrade for the bidirectional media stream (per-call token)
+ *   GET  /healthz          liveness
+ * Or embed it: `createVoiceService(cfg).handleWebhook(...)` / `.handleUpgrade(...)` from your own server.
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocketServer, type WebSocket } from "ws";
+import type { Memory } from "@mastra/memory";
+import { createCallAgent, llmProviderOptions } from "./agent/index.ts";
+import { loadAudioCore, type AudioCore } from "./audio/core.ts";
+import { CalendarClient } from "./calendar/client.ts";
+import type { Config } from "./config.ts";
+import { areaCodeInfo, localTime, normalizeNanp } from "./lookup/area-code.ts";
+import { hashCaller } from "./lookup/caller-id.ts";
+import { lookupContact } from "./lookup/notes.ts";
+import { TelnyxNumberLookup } from "./lookup/telnyx-lookup.ts";
+import { callerSummary, createMemory, memoryOptions } from "./memory/index.ts";
+import { verifyTelnyxSignature } from "./security/ed25519.ts";
+import { RateLimiter } from "./security/rate-limit.ts";
+import { jsonLogger, shortCallId, type Logger } from "./security/redact.ts";
+import { checkStreamToken, mintStreamToken, StreamTokenLedger } from "./security/stream-token.ts";
+import { CallSession, type TurnTiming } from "./session/call.ts";
+import { TelnyxClient } from "./telnyx/client.ts";
+import { TelephonyCodec } from "./telnyx/codec.ts";
+import { parseMediaFrame, parseWebhook, type CallEvent } from "./telnyx/events.ts";
+import { fill, loadTemplates, BUILTIN_TEMPLATE_DIR, pickRandom, renderInstructions, type Template } from "./templates/index.ts";
+import { buildTools } from "./tools/index.ts";
+import { OpenAICompatibleVoice } from "./voice/openai-compatible.ts";
+
+const MAX_BODY = 64 * 1024;
+
+interface PendingCall {
+  callControlId: string;
+  from?: string;
+  to?: string;
+  template: Template;
+  answeredAt: number;
+  session?: CallSession;
+}
+
+export interface VoiceServiceOptions {
+  log?: Logger;
+  telnyx?: TelnyxClient;
+  memory?: Memory;
+  core?: AudioCore;
+  fetch?: typeof fetch;
+  onTurn?: (callId: string, t: TurnTiming) => void;
+}
+
+export interface VoiceService {
+  handleWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): Promise<{ status: number; body: string }>;
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
+  listen(): Promise<Server>;
+  close(): Promise<void>;
+  readonly templates: Map<string, Template>;
+  readonly activeCalls: number;
+}
+
+const header = (h: Record<string, string | string[] | undefined>, k: string) => {
+  const v = h[k] ?? h[k.toLowerCase()];
+  return Array.isArray(v) ? v[0] : v;
+};
+
+export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}): VoiceService {
+  const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: cfg.logTranscripts });
+  const telnyx = opts.telnyx ?? new TelnyxClient(cfg.telnyx.apiKey, cfg.telnyx.apiBase, opts.fetch);
+  const templates = loadTemplates([BUILTIN_TEMPLATE_DIR, ...cfg.templates.dirs]);
+  if (!templates.has(cfg.templates.defaultId)) throw new Error(`DEFAULT_TEMPLATE ${cfg.templates.defaultId} not found`);
+  for (const id of cfg.templates.numberBindings.values()) if (!templates.has(id)) throw new Error(`NUMBER_TEMPLATES: unknown template ${id}`);
+  let memory: Memory | undefined = opts.memory;
+  const getMemory = () => (memory ??= createMemory(cfg));
+  const calendar = cfg.calendar ? new CalendarClient({ ...cfg.calendar, fetch: opts.fetch }) : undefined;
+  const numberLookup = cfg.numberLookup.enabled
+    ? new TelnyxNumberLookup(cfg.telnyx.apiKey, { ttlMs: cfg.numberLookup.ttlHours * 3600_000, apiBase: cfg.telnyx.apiBase, fetch: opts.fetch })
+    : undefined;
+  const limiter = new RateLimiter(cfg.security.callsPerMinutePerCaller);
+  const ledger = new StreamTokenLedger({ strictSingleUse: cfg.security.strictSingleUse });
+  const calls = new Map<string, PendingCall>();
+  const seenEvents = new Map<string, number>();
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+  let corePromise: Promise<AudioCore> | undefined = opts.core ? Promise.resolve(opts.core) : undefined;
+  const getCore = () => (corePromise ??= loadAudioCore());
+
+  function templateFor(to?: string): Template {
+    const id = (to && cfg.templates.numberBindings.get(to)) || cfg.templates.defaultId;
+    return templates.get(id)!;
+  }
+
+  async function onCallEvent(ev: CallEvent): Promise<void> {
+    const cid = shortCallId(ev.callControlId);
+    switch (ev.eventType) {
+      case "call.initiated": {
+        if (ev.direction && ev.direction !== "incoming") return;
+        if (cfg.security.allowedNumbers.size && (!ev.to || !cfg.security.allowedNumbers.has(ev.to))) {
+          log("warn", "rejecting call to number not on allowlist", { call: cid, to: ev.to });
+          await telnyx.reject(ev.callControlId).catch(() => {});
+          return;
+        }
+        if (calls.size >= cfg.security.maxConcurrentCalls) {
+          log("warn", "busy: too many concurrent calls", { call: cid });
+          await telnyx.reject(ev.callControlId, "USER_BUSY").catch(() => {});
+          return;
+        }
+        if (!limiter.take(ev.from ?? "anonymous")) {
+          log("warn", "rate limited caller", { call: cid, from: ev.from });
+          await telnyx.reject(ev.callControlId, "USER_BUSY").catch(() => {});
+          return;
+        }
+        const template = templateFor(ev.to);
+        calls.set(ev.callControlId, { callControlId: ev.callControlId, from: ev.from, to: ev.to, template, answeredAt: Date.now() });
+        const token = await mintStreamToken(cfg.security.streamTokenSecret, ev.callControlId, cfg.security.streamTokenTtlSec);
+        const url = new URL(cfg.publicMediaUrl);
+        url.searchParams.set("call", ev.callControlId);
+        url.searchParams.set("token", token);
+        try {
+          await telnyx.answer(ev.callControlId, { streamUrl: url.toString(), encoding: cfg.telnyx.encoding, sampleRate: cfg.telnyx.sampleRate });
+          log("info", "answered", { call: cid, template: template.id });
+        } catch (err) {
+          calls.delete(ev.callControlId);
+          log("error", "answer failed", { call: cid, err: String((err as Error).message) });
+        }
+        return;
+      }
+      case "call.hangup": {
+        const c = calls.get(ev.callControlId);
+        c?.session?.end();
+        calls.delete(ev.callControlId);
+        ledger.endCall(ev.callControlId);
+        log("info", "call ended", { call: cid, cause: ev.hangupCause });
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  async function handleWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>) {
+    if (rawBody.length > MAX_BODY) return { status: 413, body: "too large" };
+    const v = await verifyTelnyxSignature({
+      publicKey: cfg.telnyx.publicKey,
+      signature: header(headers, "telnyx-signature-ed25519"),
+      timestamp: header(headers, "telnyx-timestamp"),
+      payload: rawBody,
+      toleranceSec: cfg.security.webhookToleranceSec,
+    });
+    if (!v.ok) {
+      log("warn", "webhook rejected", { reason: v.reason });
+      return { status: 401, body: "unauthorized" };
+    }
+    let json: unknown;
+    try {
+      json = JSON.parse(rawBody);
+    } catch {
+      return { status: 400, body: "bad json" };
+    }
+    const ev = parseWebhook(json);
+    if (!ev) return { status: 200, body: "ignored" };
+    if (ev.id) {
+      if (seenEvents.has(ev.id)) return { status: 200, body: "duplicate" };
+      seenEvents.set(ev.id, Date.now());
+      if (seenEvents.size > 5000) for (const k of [...seenEvents.keys()].slice(0, 2500)) seenEvents.delete(k);
+    }
+    void onCallEvent(ev).catch((err) => log("error", "event handler failed", { err: String((err as Error)?.message ?? err) }));
+    return { status: 200, body: "ok" };
+  }
+
+  async function startSession(call: PendingCall, ws: WebSocket): Promise<CallSession> {
+    const t = call.template;
+    const core = await getCore();
+    const mem = getMemory();
+    const caller = call.from ? normalizeNanp(call.from) ?? (/^\+\d{6,15}$/.test(call.from) ? call.from : undefined) : undefined;
+    const resource = caller ? await hashCaller(cfg.memory.hashSecret, caller) : `anon_${crypto.randomUUID()}`;
+    const thread = `call_${crypto.randomUUID()}`;
+    const voiceName = pickRandom(t.voices) ?? cfg.tts.voice;
+    const agentName = t.agentName ?? pickRandom(["Alex", "Sam", "Jordan", "Taylor", "Casey"])!;
+    const area = caller ? areaCodeInfo(caller) : undefined;
+
+    const [summary, contact, cnam] = await Promise.all([
+      caller ? callerSummary(mem, resource, thread).catch(() => undefined) : undefined,
+      caller && cfg.contacts ? lookupContact({ ...cfg.contacts, fetch: opts.fetch }, caller).catch(() => undefined) : undefined,
+      caller && numberLookup ? Promise.race([numberLookup.lookup(caller).catch(() => undefined), sleep(800).then(() => undefined)]) : undefined,
+    ]);
+    const ctxLines = [
+      area ? `Caller's area code is in ${area.regionName}${area.city ? ` (${area.city})` : ""}; their local time is about ${localTime(area.timeZone)} (${area.timeZone}).` : "Caller's location is unknown.",
+      `Owner's time zone: ${t.businessTimeZone}. It is ${localTime(t.businessTimeZone)} there.`,
+      summary?.returning ? "This caller has called before." : "First call from this number, as far as you know.",
+      summary?.card ? `What you noted last time:\n${summary.card}` : "",
+      contact ? `Contacts list: ${[contact.name, contact.company, contact.notes].filter(Boolean).join(", ")}` : "",
+      cnam?.callerName ? `Carrier caller-name: ${cnam.callerName} (may be outdated).` : "",
+      cnam?.lineType ? `Line type: ${cnam.lineType}.` : "",
+    ].filter(Boolean);
+    const vars = { agentName, ownerName: t.ownerName, maxTurnWords: String(t.maxTurnWords) };
+    let session: CallSession | undefined;
+    const tools = buildTools(
+      {
+        template: t,
+        callerE164: caller,
+        callerKey: resource,
+        calendar,
+        numberLookup,
+        notes: cfg.notes ? { ...cfg.notes, fetch: opts.fetch } : undefined,
+        profile: async () => ctxLines.join("\n"),
+        endCall: () => session?.requestHangup(),
+      },
+      cfg.allowedTools,
+    );
+    const agent = createCallAgent({ cfg, name: agentName, instructions: renderInstructions(t, vars, ctxLines.join("\n")), tools, memory: mem });
+    const voice = new OpenAICompatibleVoice({
+      listening: { ...cfg.stt, language: cfg.stt.language },
+      speech: { ...cfg.tts, voice: voiceName },
+      fetch: opts.fetch,
+    });
+    const firstName = (summary?.name ?? contact?.name)?.split(/\s+/)[0];
+    const greeting = fill(summary?.returning && t.returningGreeting ? t.returningGreeting : t.greeting, {
+      ...vars,
+      callerFirstNameComma: firstName ? ` ${firstName},` : ",",
+    });
+    const codec = new TelephonyCodec(core, cfg.telnyx.encoding, cfg.telnyx.sampleRate, cfg.telnyx.l16BigEndian);
+    const cid = shortCallId(call.callControlId);
+    session = new CallSession({
+      cfg,
+      core,
+      codec,
+      voice,
+      agent,
+      memory: { thread, resource, options: memoryOptions(t.memory, cfg) },
+      providerOptions: llmProviderOptions(cfg),
+      speaker: voiceName,
+      greeting,
+      closing: fill(t.closing, vars),
+      maxCallSeconds: Math.min(t.maxCallSeconds, cfg.security.maxCallSeconds),
+      send: (f) => ws.readyState === ws.OPEN && ws.send(f),
+      hangup: () => void telnyx.hangup(call.callControlId).catch(() => {}),
+      log: (level, msg, fields) => log(level, msg, { call: cid, ...fields }),
+      onTurn: (timing) => {
+        log("info", "turn latency", { call: cid, ...timing });
+        opts.onTurn?.(call.callControlId, timing);
+      },
+    });
+    log("info", "session started", { call: cid, template: t.id, voice: voiceName, returning: summary?.returning ?? false });
+    return session;
+  }
+
+  function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    const reject = (code: number, reason: string) => {
+      log("warn", "media socket rejected", { reason });
+      socket.end(`HTTP/1.1 ${code} ${code === 401 ? "Unauthorized" : "Bad Request"}\r\nconnection: close\r\n\r\n`);
+    };
+    void (async () => {
+      const url = new URL(req.url ?? "/", "http://local");
+      if (url.pathname !== new URL(cfg.publicMediaUrl).pathname) return reject(400, "wrong path");
+      const callId = url.searchParams.get("call") ?? "";
+      const call = calls.get(callId);
+      if (!call) return reject(401, "unknown call");
+      const chk = await checkStreamToken(cfg.security.streamTokenSecret, callId, url.searchParams.get("token"));
+      if (!chk.ok) return reject(401, chk.reason);
+      if (cfg.telnyx.verifyStreamSignature) {
+        const sig = await verifyTelnyxSignature({
+          publicKey: cfg.telnyx.publicKey,
+          signature: header(req.headers, "telnyx-signature-ed25519"),
+          timestamp: header(req.headers, "telnyx-timestamp"),
+          payload: `${cfg.publicMediaUrl.split("?")[0]}${url.search}`,
+          toleranceSec: cfg.security.webhookToleranceSec,
+        });
+        if (!sig.ok) return reject(401, `stream ${sig.reason}`);
+      }
+      const adm = ledger.admit(chk.token);
+      if (!adm.ok) return reject(401, adm.reason);
+      wss.handleUpgrade(req, socket, head, (ws) => onSocket(ws, call, chk.token.nonce, adm.reconnect));
+    })().catch(() => reject(400, "upgrade failed"));
+  }
+
+  function onSocket(ws: WebSocket, call: PendingCall, nonce: string, reconnect: boolean) {
+    const cid = shortCallId(call.callControlId);
+    log("info", reconnect ? "media reconnected" : "media connected", { call: cid });
+    let starting: Promise<CallSession> | undefined;
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) return;
+      const f = parseMediaFrame(data.toString());
+      switch (f.event) {
+        case "start":
+          if (call.session || starting) return;
+          starting = startSession(call, ws);
+          starting.then((s) => {
+            call.session = s;
+            s.start();
+          }, (err) => {
+            log("error", "session failed to start", { call: cid, err: String((err as Error)?.message ?? err) });
+            void telnyx.hangup(call.callControlId).catch(() => {});
+          });
+          return;
+        case "media":
+          if (f.track && f.track !== "inbound") return;
+          call.session?.onMedia(f.payload);
+          return;
+        case "stop":
+          call.session?.end();
+          return;
+        case "error":
+          log("warn", "media frame error", { call: cid, title: f.title });
+          return;
+      }
+    });
+    ws.on("close", () => ledger.release(nonce));
+  }
+
+  let server: Server | undefined;
+  return {
+    templates,
+    get activeCalls() {
+      return calls.size;
+    },
+    handleWebhook,
+    handleUpgrade,
+    async listen() {
+      server = createServer((req, res) => void route(req, res));
+      server.on("upgrade", handleUpgrade);
+      server.headersTimeout = 10_000;
+      server.requestTimeout = 15_000;
+      await new Promise<void>((r) => server!.listen(cfg.port, cfg.host, r));
+      log("info", "listening", { port: cfg.port });
+      return server;
+    },
+    async close() {
+      for (const c of calls.values()) c.session?.end();
+      calls.clear();
+      wss.close();
+      await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+    },
+  };
+
+  async function route(req: IncomingMessage, res: ServerResponse) {
+    const path = new URL(req.url ?? "/", "http://local").pathname;
+    if (req.method === "GET" && path === "/healthz") return send(res, 200, "ok");
+    if (req.method === "POST" && path === "/telnyx/webhook") {
+      const chunks: Buffer[] = [];
+      let n = 0;
+      for await (const c of req as AsyncIterable<Buffer>) {
+        n += c.length;
+        if (n > MAX_BODY) return send(res, 413, "too large");
+        chunks.push(c);
+      }
+      const r = await handleWebhook(Buffer.concat(chunks).toString("utf8"), req.headers);
+      return send(res, r.status, r.body);
+    }
+    return send(res, 404, "not found");
+  }
+}
+
+function send(res: ServerResponse, status: number, body: string) {
+  res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+  res.end(body);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
