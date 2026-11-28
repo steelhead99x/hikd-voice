@@ -5,6 +5,8 @@
  * sentence audio, plus the estimated mouth-to-ear figure:
  *   end-of-speech detection (TURN_END_SILENCE_MS) + STT + LLM first clause + TTS first chunk + ~60 ms network/jitter buffer.
  */
+import { createChain } from "../src/audio/chain.ts";
+import { loadAudioCore } from "../src/audio/core.ts";
 import { loadConfig } from "../src/config.ts";
 import { createCallAgent, llmProviderOptions } from "../src/agent/index.ts";
 import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
@@ -13,6 +15,7 @@ import { SentenceChunker } from "../src/session/sentences.ts";
 const env = { PUBLIC_MEDIA_URL: "wss://bench.invalid/m", TELNYX_API_KEY: "bench", TELNYX_PUBLIC_KEY: "bench", STREAM_TOKEN_SECRET: "b".repeat(32), MEMORY_HASH_SECRET: "b".repeat(32), ...process.env };
 const cfg = loadConfig(env);
 const rounds = Number(process.argv[2] ?? 5);
+if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 100) throw new Error("expected 1–100 rounds");
 const voice = new OpenAICompatibleVoice({ listening: cfg.stt, speech: cfg.tts });
 const agent = createCallAgent({ cfg, name: "Sam", instructions: "You are a phone receptionist. Answer in one short sentence.", tools: {} });
 
@@ -21,10 +24,14 @@ const med = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 
 async function main() {
   // Prime: synthesize a phrase and use it as the STT input so the test needs no fixtures.
   const prompt = await voice.synthesizePcm("Hi, I'd like to book a meeting for next Tuesday afternoon.");
+  const core = await loadAudioCore();
+  const convert = createChain(core, prompt.sampleRate, 16000);
+  const audio = convert.process(prompt.pcm);
+  convert.free();
   const stt: number[] = [], ttft: number[] = [], clause: number[] = [], tts: number[] = [];
   for (let i = 0; i < rounds; i++) {
     let t = performance.now();
-    const text = await voice.transcribePcm(prompt.pcm, prompt.sampleRate);
+    const text = await voice.transcribePcm(audio, 16000);
     stt.push(performance.now() - t);
     t = performance.now();
     const s = await agent.stream(text || "Hi, can I book a meeting?", { ...(llmProviderOptions(cfg) ? { providerOptions: llmProviderOptions(cfg) } : {}) });
@@ -42,8 +49,14 @@ async function main() {
     first ??= ch.flush()[0] ?? "Sure.";
     clause.push(performance.now() - t);
     t = performance.now();
-    await voice.synthesizePcm(first);
-    tts.push(performance.now() - t);
+    let received = false;
+    for await (const chunk of voice.streamPcm(first)) {
+      if (!received && chunk.pcm.length) {
+        tts.push(performance.now() - t);
+        received = true;
+      }
+    }
+    if (!received) throw new Error("synthesis returned no samples");
   }
   const est = cfg.turn.endSilenceMs + med(stt) + med(clause) + med(tts) + 60;
   const r = (n: number) => `${Math.round(n)} ms`;
