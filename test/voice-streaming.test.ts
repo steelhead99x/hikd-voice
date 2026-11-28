@@ -22,3 +22,22 @@ test("streams PCM before EOF and preserves samples split across network chunks",
   assert.deepEqual((await stream.next()).value, { pcm: Int16Array.of(-1), sampleRate: 16000 });
   assert.equal((await stream.next()).done, true);
 });
+
+test("speech requests refuse redirects that could forward provider headers", async () => {
+  const ep = { baseUrl: "https://voice.example.test/v1", model: "test" };
+  const policies: Array<RequestRedirect | undefined> = [];
+  const voice = new OpenAICompatibleVoice({
+    listening: ep,
+    speech: { ...ep, voice: "test", format: "pcm" },
+    fetch: async (url, init) => {
+      policies.push(init?.redirect);
+      return String(url).endsWith("/transcriptions")
+        ? Response.json({ text: "hello" })
+        : new Response(Uint8Array.of(1, 0));
+    },
+  });
+
+  assert.equal(await voice.transcribePcm(Int16Array.of(1), 16000), "hello");
+  assert.deepEqual((await voice.synthesizePcm("hello")).pcm, Int16Array.of(1));
+  assert.deepEqual(policies, ["error", "error"]);
+});

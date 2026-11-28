@@ -30,6 +30,7 @@
     "policies/example.md",
     "README.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "SECURITY.md",
     "THIRD_PARTY_NOTICES.md",
     ".env.example"

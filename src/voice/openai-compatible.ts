@@ -99,6 +99,7 @@ export class OpenAICompatibleVoice extends MastraVoice {
     if (ep.language) form.set("language", ep.language);
     const res = await this.#fetch(`${ep.baseUrl}/audio/transcriptions`, {
       method: "POST",
+      redirect: "error",
       headers: this.#headers(ep),
       body: form,
       signal: this.#signal(signal),
@@ -114,6 +115,7 @@ export class OpenAICompatibleVoice extends MastraVoice {
     const format = ep.format ?? "wav";
     const res = await this.#fetch(`${ep.baseUrl}/audio/speech`, {
       method: "POST",
+      redirect: "error",
       headers: { ...this.#headers(ep), "content-type": "application/json" },
       body: JSON.stringify({ model: ep.model, input: text, voice: speaker ?? ep.voice, response_format: format }),
       signal: this.#signal(signal),
