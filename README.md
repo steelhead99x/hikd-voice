@@ -116,3 +116,11 @@ For an encrypted native MoQ test, pass this WAV to the loopback example in the m
 MoQ fork. Keep carrier audio in the agent, where streaming providers process it. The
 fork demo uses an ephemeral key to verify that a local relay can deliver the result
 without seeing the audio.
+
+## Voice rehearsal results
+
+November 28, 2026. A synthetic call through the local carrier emulator verified unsigned webhook rejection, signed call setup, greeting interruption, and outbound PCM. Local PocketSphinx and eSpeak NG handled speech, with an OpenAI-compatible instruction model for responses. The first frame went out 2.135 s after the VAD-estimated end of speech and 1.798 s after the final caller frame observed by the emulator. The latency target is 800 ms.
+
+The instruction model passed 5 of 8 scripted scenarios. Booking, callback capture, and the reply wording in the prompt-injection case need follow-up. A second local model passed 7 of 8 scripted checks, with booking still failing. The protected speech-provider benchmark awaits authorization. Clean install, package contents, build, typecheck, and all 26 tests passed.
+
+The response WAV was recovered byte for byte through the [rind-backed MoQ fork demo](https://github.com/steelhead99x/moq/tree/codex/hikd-voice-local-demo/demo/hikd-voice). Hosted key distribution, live carrier routing, and a video avatar remain pending. [Voice draft PR](https://github.com/steelhead99x/hikd-voice/pull/1) · [Private plugin PR](https://github.com/steelhead99x/moq-pro-plugin/pull/1)
