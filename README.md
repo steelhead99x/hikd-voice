@@ -171,6 +171,39 @@ were not tested on this audio path.
   Compare streaming Zipformer STT and Pocket TTS, which can run on CPU.
   [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) · [Pocket TTS](https://github.com/kyutai-labs/pocket-tts)
 
+### Local speech components · November 29, 2026
+
+On the workstation, sherpa-onnx-node 2.0.3 ran streaming Zipformer INT8 and offline
+Parakeet TDT v3 INT8, each on two CPU threads. The small fixture used three eSpeak
+call prompts and two publisher-provided Zipformer speech clips. Word edits are
+insertions, deletions, and substitutions after case and punctuation normalization.
+
+| Input | Fixture | Reference words | Zipformer edits | Parakeet edits |
+| --- | --- | ---: | ---: | ---: |
+| 8 kHz | Synthetic call prompts | 30 | 21 | 5 |
+| 8 kHz | Zipformer publisher clips | 66 | 1 | 4 |
+| 16 kHz | Synthetic call prompts | 30 | 19 | 0 |
+| 16 kHz | Zipformer publisher clips | 66 | 0 | 2 |
+
+At 8 kHz, the synthetic calls yielded a Zipformer median first partial of 1,412 ms
+from clip start. Its final measurement used 520 ms of paced trailing silence.
+Parakeet took a median 164 ms to decode the same completed synthetic clips.
+First partial and completed-clip decode measure different stages. Source clips
+are too few to generalize the recognition differences.
+
+On gaming-001, Pocket TTS served three warmed phrases over a loopback SSH tunnel.
+The first playable bytes arrived in 113–136 ms (median 133 ms), and the median
+response completed in 566 ms. The separate local Parakeet recognizer recovered all
+three phrases exactly after normalization. On the workstation, Kokoro 1.0 produced
+its first callback at a median 946 ms for the same three texts, with one chunk per
+phrase. The hosts, runtimes, and timing boundaries differ. These numbers do not
+isolate a TTS engine speedup. The running credential-protected speech services
+were not benchmarked in this pass.
+
+PersonaPlex remains untested. Its model weights returned HTTP 401, and NVIDIA
+requires Hugging Face sign-in and license acceptance before download.
+[PersonaPlex setup](https://github.com/NVIDIA/personaplex#accept-model-license)
+
 ## Security
 See [SECURITY.md](SECURITY.md): signed webhooks with a replay window, per-call media tokens, number
 allowlist, rate limits, TLS-only model endpoints, allowlisted tools, redacted logs.
