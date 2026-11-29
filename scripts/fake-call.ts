@@ -47,6 +47,7 @@ resampler.free();
 const { promise: mediaUrl, resolve: answer } = Promise.withResolvers<string>();
 const { promise: started, resolve: sessionStarted } = Promise.withResolvers<void>();
 const { promise: greeting, resolve: greetingOnWire } = Promise.withResolvers<void>();
+const { promise: reply, resolve: replyReceived } = Promise.withResolvers<void>();
 let lastCallerFrame: number | undefined;
 let callerTranscript = "";
 let assistantTranscript = "";
@@ -113,7 +114,10 @@ try {
     agent.push(codec.decode(frame.media.payload));
     lastFrame = performance.now();
     greetingOnWire();
-    if (lastCallerFrame !== undefined) replyOnWire ??= lastFrame - lastCallerFrame;
+    if (lastCallerFrame !== undefined) {
+      replyOnWire ??= lastFrame - lastCallerFrame;
+      replyReceived();
+    }
   });
   await wait(once(ws, "open"));
   const send = (pcm: Int16Array) => ws!.send(JSON.stringify({ event: "media", media: { track: "inbound", payload: codec.encode(pcm) } }));
@@ -134,6 +138,7 @@ try {
     await delay(20, undefined, { signal: deadline });
   }
   await wait(turn);
+  await wait(reply);
   while (performance.now() - lastFrame < 160) await delay(40, undefined, { signal: deadline });
   assert.ok(clears > 0, "caller interruption must clear the greeting");
   assert.ok(replyOnWire !== undefined && agent.length > 0, "expected audible agent media");

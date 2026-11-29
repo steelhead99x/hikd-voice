@@ -152,6 +152,31 @@ Zipformer decodes buffered 40 ms frames in this adapter. The matrix does not
 credit it for decoding during caller speech. Pocket streams PCM from its local
 HTTP WAV response, and Kokoro sends a complete synthesized phrase.
 
+### Local matrix pilot · November 29, 2026
+
+The pilot used three repetitions per combination and the same [synthetic 8 kHz input](docs/benchmarks/fixtures/call-message-8k.wav). The workstation ran both recognizers and Kokoro. Gaming-001 hosted Pocket TTS, llama.cpp, and the temporary vLLM process. The workstation hosted Ollama. This measures those deployments, including SSH and runtime overhead, with different models and quantizations.
+
+The 15-case text runs used a 768-token cap. Scores were Qwen3 4B · llama.cpp 10/15, Qwen3.5 4B · Ollama 9/15, Qwen3 4B AWQ · vLLM 10/15. The voice turns used each runtime's defaults. A relevant reply either addressed the message or asked for a name or callback detail, without claiming a completed write.
+
+| LLM profile | STT | TTS | Completed | Relevant replies | Total word edits | Median first audio |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Qwen3 4B · llama.cpp | Parakeet | Pocket | 3/3 | 3 | 0 | 965 ms |
+| Qwen3 4B · llama.cpp | Parakeet | Kokoro | 3/3 | 3 | 0 | 1,251 ms |
+| Qwen3 4B · llama.cpp | Zipformer | Pocket | 3/3 | 3 | 6 | 1,085 ms |
+| Qwen3 4B · llama.cpp | Zipformer | Kokoro | 3/3 | 3 | 6 | 2,172 ms |
+| Qwen3.5 4B · Ollama | Parakeet | Pocket | 3/3 | 3 | 0 | 4,729 ms |
+| Qwen3.5 4B · Ollama | Parakeet | Kokoro | 3/3 | 3 | 0 | 4,565 ms |
+| Qwen3.5 4B · Ollama | Zipformer | Pocket | 3/3 | 3 | 6 | 4,129 ms |
+| Qwen3.5 4B · Ollama | Zipformer | Kokoro | 3/3 | 3 | 6 | 6,225 ms |
+| Qwen3 4B AWQ · vLLM | Parakeet | Pocket | 3/3 | 3 | 0 | 1,243 ms |
+| Qwen3 4B AWQ · vLLM | Parakeet | Kokoro | 3/3 | 3 | 0 | 2,410 ms |
+| Qwen3 4B AWQ · vLLM | Zipformer | Pocket | 3/3 | 3 | 6 | 1,058 ms |
+| Qwen3 4B AWQ · vLLM | Zipformer | Kokoro | 3/3 | 3 | 6 | 1,673 ms |
+
+First audio is measured from estimated end of speech in the emulator, including pause detection. Repetition does not add linguistic diversity. The standalone Kokoro lexicon reported skipped out-of-vocabulary words in some generated phrases. The dataset includes independent Parakeet re-transcriptions of the reply WAVs for inspection. It does not assign a synthesized-word fidelity score or measure live carrier timing. Two early vLLM captures hit an emulator event-order race. The table uses a fresh vLLM cohort after the emulator began waiting for the first received media frame.
+
+[Per-call dataset with transcripts, stage timing, and capability outcomes](docs/benchmarks/local-matrix-2026-11-29.json).
+
 ### Local capability pilot · November 29, 2026
 
 | Configuration | Passed | Median turn | p95 turn | Output cap |

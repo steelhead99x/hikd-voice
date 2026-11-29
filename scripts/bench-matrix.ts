@@ -6,6 +6,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { decodeWav } from "../src/audio/wav.ts";
 
 const id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 const loopback = z.string().url().refine((value) => {
@@ -53,7 +54,12 @@ const manifest = manifestSchema.parse(JSON.parse(await readFile(input, "utf8")))
 const directory = resolve(output);
 // Resolve a fixture relative to the manifest so it can be moved with its WAV.
 const fixture = resolve(dirname(resolve(input)), manifest.fixture.wav);
-const fixtureSha256 = createHash("sha256").update(await readFile(fixture)).digest("hex");
+const fixtureBytes = await readFile(fixture);
+const fixtureAudio = decodeWav(fixtureBytes);
+if (![8000, 16000].includes(fixtureAudio.sampleRate) || fixtureAudio.pcm.length === 0) {
+  throw new Error("The call fixture must contain 8 or 16 kHz PCM16 audio");
+}
+const fixtureSha256 = createHash("sha256").update(fixtureBytes).digest("hex");
 const expectedReply = new RegExp(manifest.fixture.replyPattern, "i");
 await mkdir(directory);
 
