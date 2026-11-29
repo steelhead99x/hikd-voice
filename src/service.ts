@@ -235,10 +235,9 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       speech: { ...cfg.tts, voice: voiceName },
       fetch: opts.fetch,
     });
-    const firstName = (summary?.name ?? contact?.name)?.split(/\s+/)[0];
-    const greeting = fill(summary?.returning && t.returningGreeting ? t.returningGreeting : t.greeting, {
+    const greeting = fill(t.greeting, {
       ...vars,
-      callerFirstNameComma: firstName ? ` ${firstName},` : ",",
+      callerFirstNameComma: ",",
     });
     const codec = new TelephonyCodec(core, cfg.telnyx.encoding, cfg.telnyx.sampleRate, cfg.telnyx.l16BigEndian);
     const cid = shortCallId(call.callControlId);
