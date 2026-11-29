@@ -74,6 +74,9 @@ Mastra message history, working memory (a "caller card"), semantic recall (set `
 observational memory, stored in LibSQL (`MEMORY_DB_URL`, a local file by default). Prune old calls:
 `npx hikd-voice prune 180`.
 
+The Telnyx service scopes memory to each session. Caller ID alone does not grant access
+to past calls or private contacts. Optional carrier CNAM remains available as a tool.
+
 ## Speed
 Run `npm run bench` against your endpoints: it reports STT, LLM first token / first clause, TTS
 first chunk and an estimated mouth-to-ear time. Each call logs `turn latency` per turn.

@@ -14,10 +14,8 @@ import { loadAudioCore, type AudioCore } from "./audio/core.ts";
 import { CalendarClient } from "./calendar/client.ts";
 import type { Config } from "./config.ts";
 import { areaCodeInfo, localTime, normalizeNanp } from "./lookup/area-code.ts";
-import { hashCaller } from "./lookup/caller-id.ts";
-import { lookupContact } from "./lookup/notes.ts";
 import { TelnyxNumberLookup } from "./lookup/telnyx-lookup.ts";
-import { callerSummary, createMemory, memoryOptions } from "./memory/index.ts";
+import { createMemory, memoryOptions } from "./memory/index.ts";
 import { verifyTelnyxSignature } from "./security/ed25519.ts";
 import { RateLimiter } from "./security/rate-limit.ts";
 import { jsonLogger, shortCallId, type Logger } from "./security/redact.ts";
@@ -193,26 +191,17 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     const core = await getCore();
     const mem = getMemory();
     const caller = call.from ? normalizeNanp(call.from) ?? (/^\+\d{6,15}$/.test(call.from) ? call.from : undefined) : undefined;
-    const resource = caller ? await hashCaller(cfg.memory.hashSecret, caller) : `anon_${crypto.randomUUID()}`;
     const thread = `call_${crypto.randomUUID()}`;
+    // A signed carrier event authenticates the event source, not the caller's identity.
+    const resource = thread;
     const voiceName = pickRandom(t.voices) ?? cfg.tts.voice;
     const agentName = t.agentName ?? pickRandom(["Alex", "Sam", "Jordan", "Taylor", "Casey"])!;
     const area = caller ? areaCodeInfo(caller) : undefined;
 
-    const [summary, contact, cnam] = await Promise.all([
-      caller ? callerSummary(mem, resource, thread).catch(() => undefined) : undefined,
-      caller && cfg.contacts ? lookupContact({ ...cfg.contacts, fetch: opts.fetch }, caller).catch(() => undefined) : undefined,
-      caller && numberLookup ? Promise.race([numberLookup.lookup(caller).catch(() => undefined), sleep(800).then(() => undefined)]) : undefined,
-    ]);
     const ctxLines = [
       area ? `Caller's area code is in ${area.regionName}${area.city ? ` (${area.city})` : ""}; their local time is about ${localTime(area.timeZone)} (${area.timeZone}).` : "Caller's location is unknown.",
       `Owner's time zone: ${t.businessTimeZone}. It is ${localTime(t.businessTimeZone)} there.`,
-      summary?.returning ? "This caller has called before." : "First call from this number, as far as you know.",
-      summary?.card ? `What you noted last time:\n${summary.card}` : "",
-      contact ? `Contacts list: ${[contact.name, contact.company, contact.notes].filter(Boolean).join(", ")}` : "",
-      cnam?.callerName ? `Carrier caller-name: ${cnam.callerName} (may be outdated).` : "",
-      cnam?.lineType ? `Line type: ${cnam.lineType}.` : "",
-    ].filter(Boolean);
+    ];
     const vars = { agentName, ownerName: t.ownerName, maxTurnWords: String(t.maxTurnWords) };
     let session: CallSession | undefined;
     const tools = buildTools(
@@ -261,7 +250,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         opts.onTurn?.(call.callControlId, timing);
       },
     });
-    log("info", "session started", { call: cid, template: t.id, voice: voiceName, returning: summary?.returning ?? false });
+    log("info", "session started", { call: cid, template: t.id, voice: voiceName });
     return session;
   }
 
@@ -400,5 +389,3 @@ function send(res: ServerResponse, status: number, body: string) {
   res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
   res.end(body);
 }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
