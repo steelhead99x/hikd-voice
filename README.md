@@ -149,3 +149,12 @@ audio. The turn trace recorded 375 ms for pause detection and transcription, 468
 first model token, 16 ms to a speakable clause, and 108 ms from that clause to outbound
 audio. Each stage is rounded independently. A separate one-round estimate was 838 ms
 with a 60 ms assumed carrier buffer. These single runs do not establish a performance trend.
+
+On November 29, three sequential signed emulator calls used gaming-001’s Qwen3-4B
+over SSH, fixture transcription at 8 kHz, and local eSpeak NG synthesis. Each caller
+interrupted the greeting and received playable PCMU. From estimated end of speech to
+first outbound audio, the runs took **897, 451, and 1,009 ms** (median **897 ms**).
+One of three met the 800 ms target. Median time to the first model token after
+transcription was **568 ms**. Gaming-001’s load average at the start was
+10.95 / 9.60 / 9.06. These timings cover the emulator path with local speech fixtures.
+The production speech benchmark remains pending.

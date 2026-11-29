@@ -114,6 +114,25 @@ test("a callback rejected by the note sink is reported as a delivery failure", a
   assert.deepEqual(await run(tools.take_message, note), { ok: false, reason: "message_delivery_failed" });
 });
 
+test("callback notes reject malformed numbers without consuming the attempt limit", async () => {
+  const captured: string[] = [];
+  const tools = buildTools(ctx([], {
+    notes: {
+      url: "https://notes.test/callback",
+      fetch: async (_url, init) => {
+        captured.push(JSON.parse(String(init?.body)).callbackNumber);
+        return new Response(null, { status: 204 });
+      },
+    },
+  }), new Set(["take_message"]));
+  const note = { name: "Jordan Lee", reason: "Project proposal" };
+  for (const callbackNumber of ["+", "letters2125550102", "555-0102"]) {
+    assert.deepEqual(await run(tools.take_message, { ...note, callbackNumber }), { ok: false, reason: "need_callback_number" });
+  }
+  assert.deepEqual(await run(tools.take_message, { ...note, callbackNumber: "(212) 555-0102" }), { ok: true, delivered: true });
+  assert.deepEqual(captured, ["+12125550102"]);
+});
+
 test("the model cannot authorize booking without a separate caller yes", async () => {
   const log: Parameters<typeof fakeFetch>[0] = [];
   let finishReadback: (() => void) | undefined;
