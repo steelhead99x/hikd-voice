@@ -107,6 +107,51 @@ limit. Set `EVAL_VARIANT=paraphrase` to repeat the same rubric with different ca
 The JSON report is updated after each scenario, so interrupted runs retain completed results.
 Compare runs with the same variant, limit, model settings, and suite version.
 
+### Local speech and LLM matrix
+
+`npm run bench:matrix -- manifest.json /tmp/new-matrix-results` runs the 15-case
+text capability suite once per LLM profile, then replays a fixed synthetic WAV
+through every STT × LLM × TTS combination with the signed local carrier emulator.
+The result directory must be new. The runner rotates the order between rounds and
+checkpoints `matrix.json` after each run. It saves capability reports, transcripts,
+per-stage traces, word-edit counts, logs, and reply WAVs. It hashes the input fixture,
+accepts only explicit loopback endpoints, and passes no provider credentials.
+
+Use a PCM16 WAV at 8 or 16 kHz. STT receives 8 kHz audio after the voice turn is
+buffered. TTS must return mono 24 kHz little-endian PCM. The reply check looks for
+the expected topic and rejects a claim that a message was saved. The audio path
+has fixture tools disabled. Real tool effects are measured by the separate text
+capability run against mock calendar and callback sinks.
+
+```json
+{
+  "stt": [{"id": "parakeet", "model": "parakeet", "url": "http://127.0.0.1:38108/v1"}],
+  "llm": [{"id": "qwen3", "model": "qwen3-4b-instruct-2507", "url": "http://127.0.0.1:38110/v1"}],
+  "tts": [{"id": "pocket", "model": "pocket", "url": "http://127.0.0.1:38108/v1"}],
+  "fixture": {
+    "wav": "caller.wav",
+    "transcript": "Please take a message for me.",
+    "replyPattern": "\\bmessage\\b"
+  },
+  "rounds": 3,
+  "evalOutputTokens": 768
+}
+```
+
+For standalone Parakeet, Zipformer, Kokoro, and Pocket TTS, start the optional
+benchmark adapter with an isolated installation of `sherpa-onnx-node@2.0.3`.
+Place the Parakeet INT8 and Kokoro multilingual 1.0 exports under their archive
+directory names and the English June 26 Zipformer INT8 files under `zipformer/`.
+Forward or start Pocket TTS on loopback and give the adapter its `/tts` URL.
+
+```bash
+node --import tsx scripts/bench-speech-sidecar.ts +  /path/to/model-dir /path/to/isolated-npm-prefix 38108 http://127.0.0.1:38106/tts
+```
+
+Zipformer decodes buffered 40 ms frames in this adapter. The matrix does not
+credit it for decoding during caller speech. Pocket streams PCM from its local
+HTTP WAV response, and Kokoro sends a complete synthesized phrase.
+
 ### Local capability pilot · November 29, 2026
 
 | Configuration | Passed | Median turn | p95 turn | Output cap |
