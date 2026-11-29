@@ -37,8 +37,9 @@ interface PendingCall {
   from?: string;
   to?: string;
   template: Template;
-  answeredAt: number;
+  expires: ReturnType<typeof setTimeout>;
   session?: CallSession;
+  socket?: WebSocket;
 }
 
 export interface VoiceServiceOptions {
@@ -84,6 +85,15 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   let corePromise: Promise<AudioCore> | undefined = opts.core ? Promise.resolve(opts.core) : undefined;
   const getCore = () => (corePromise ??= loadAudioCore());
 
+  function removeCall(call: PendingCall): void {
+    if (calls.get(call.callControlId) !== call) return;
+    calls.delete(call.callControlId);
+    clearTimeout(call.expires);
+    ledger.endCall(call.callControlId);
+    call.session?.end();
+    call.socket?.terminate();
+  }
+
   function templateFor(to?: string): Template {
     const id = (to && cfg.templates.numberBindings.get(to)) || cfg.templates.defaultId;
     return templates.get(id)!;
@@ -94,6 +104,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     switch (ev.eventType) {
       case "call.initiated": {
         if (ev.direction && ev.direction !== "incoming") return;
+        if (calls.has(ev.callControlId)) return;
         if (cfg.security.allowedNumbers.size && (!ev.to || !cfg.security.allowedNumbers.has(ev.to))) {
           log("warn", "rejecting call to number not on allowlist", { call: cid, to: ev.to });
           await telnyx.reject(ev.callControlId).catch(() => {});
@@ -110,25 +121,35 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
           return;
         }
         const template = templateFor(ev.to);
-        calls.set(ev.callControlId, { callControlId: ev.callControlId, from: ev.from, to: ev.to, template, answeredAt: Date.now() });
-        const token = await mintStreamToken(cfg.security.streamTokenSecret, ev.callControlId, cfg.security.streamTokenTtlSec);
-        const url = new URL(cfg.publicMediaUrl);
-        url.searchParams.set("call", ev.callControlId);
-        url.searchParams.set("token", token);
+        const maxCallSeconds = Math.min(template.maxCallSeconds, cfg.security.maxCallSeconds);
+        const call: PendingCall = {
+          callControlId: ev.callControlId,
+          from: ev.from,
+          to: ev.to,
+          template,
+          expires: setTimeout(() => {
+            removeCall(call);
+            void telnyx.hangup(call.callControlId).catch(() => {});
+          }, (cfg.security.streamTokenTtlSec + maxCallSeconds + 5) * 1000).unref(),
+        };
+        calls.set(ev.callControlId, call);
         try {
+          const token = await mintStreamToken(cfg.security.streamTokenSecret, ev.callControlId, cfg.security.streamTokenTtlSec);
+          if (calls.get(ev.callControlId) !== call) return;
+          const url = new URL(cfg.publicMediaUrl);
+          url.searchParams.set("call", ev.callControlId);
+          url.searchParams.set("token", token);
           await telnyx.answer(ev.callControlId, { streamUrl: url.toString(), encoding: cfg.telnyx.encoding, sampleRate: cfg.telnyx.sampleRate });
           log("info", "answered", { call: cid, template: template.id });
         } catch (err) {
-          calls.delete(ev.callControlId);
+          removeCall(call);
           log("error", "answer failed", { call: cid, err: String((err as Error).message) });
         }
         return;
       }
       case "call.hangup": {
         const c = calls.get(ev.callControlId);
-        c?.session?.end();
-        calls.delete(ev.callControlId);
-        ledger.endCall(ev.callControlId);
+        if (c) removeCall(c);
         log("info", "call ended", { call: cid, cause: ev.hangupCause });
         return;
       }
@@ -138,7 +159,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   }
 
   async function handleWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>) {
-    if (rawBody.length > MAX_BODY) return { status: 413, body: "too large" };
+    if (Buffer.byteLength(rawBody) > MAX_BODY) return { status: 413, body: "too large" };
     const v = await verifyTelnyxSignature({
       publicKey: cfg.telnyx.publicKey,
       signature: header(headers, "telnyx-signature-ed25519"),
@@ -268,28 +289,44 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         });
         if (!sig.ok) return reject(401, `stream ${sig.reason}`);
       }
+      if (calls.get(callId) !== call || socket.destroyed) return reject(401, "call ended");
       const adm = ledger.admit(chk.token);
       if (!adm.ok) return reject(401, adm.reason);
-      wss.handleUpgrade(req, socket, head, (ws) => onSocket(ws, call, chk.token.nonce, adm.reconnect));
+      socket.once("close", () => ledger.release(chk.token.nonce));
+      wss.handleUpgrade(req, socket, head, (ws) => onSocket(ws, call, adm.reconnect));
     })().catch(() => reject(400, "upgrade failed"));
   }
 
-  function onSocket(ws: WebSocket, call: PendingCall, nonce: string, reconnect: boolean) {
+  function onSocket(ws: WebSocket, call: PendingCall, reconnect: boolean) {
     const cid = shortCallId(call.callControlId);
+    call.socket = ws;
     log("info", reconnect ? "media reconnected" : "media connected", { call: cid });
     let starting: Promise<CallSession> | undefined;
+    ws.on("error", () => ws.terminate());
+    ws.on("close", () => {
+      if (call.socket !== ws) return;
+      call.socket = undefined;
+      call.session?.end();
+      call.session = undefined;
+    });
     ws.on("message", (data, isBinary) => {
-      if (isBinary) return;
+      if (isBinary || ws.readyState !== ws.OPEN || calls.get(call.callControlId) !== call) return;
       const f = parseMediaFrame(data.toString());
       switch (f.event) {
         case "start":
           if (call.session || starting) return;
           starting = startSession(call, ws);
           starting.then((s) => {
+            if (call.socket !== ws || ws.readyState !== ws.OPEN || calls.get(call.callControlId) !== call) {
+              s.end();
+              return;
+            }
             call.session = s;
             s.start();
           }, (err) => {
+            if (call.socket !== ws || ws.readyState !== ws.OPEN || calls.get(call.callControlId) !== call) return;
             log("error", "session failed to start", { call: cid, err: String((err as Error)?.message ?? err) });
+            removeCall(call);
             void telnyx.hangup(call.callControlId).catch(() => {});
           });
           return;
@@ -298,14 +335,13 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
           call.session?.onMedia(f.payload);
           return;
         case "stop":
-          call.session?.end();
+          ws.close();
           return;
         case "error":
           log("warn", "media frame error", { call: cid, title: f.title });
           return;
       }
     });
-    ws.on("close", () => ledger.release(nonce));
   }
 
   let server: Server | undefined;
@@ -317,17 +353,27 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     handleWebhook,
     handleUpgrade,
     async listen() {
-      server = createServer((req, res) => void route(req, res));
+      server = createServer((req, res) => {
+        void route(req, res).catch(() => {
+          if (!res.destroyed && !res.headersSent) send(res, 400, "invalid request");
+        });
+      });
       server.on("upgrade", handleUpgrade);
       server.headersTimeout = 10_000;
       server.requestTimeout = 15_000;
-      await new Promise<void>((r) => server!.listen(cfg.port, cfg.host, r));
+      const listener = server;
+      await new Promise<void>((resolve, reject) => {
+        listener.once("error", reject);
+        listener.listen(cfg.port, cfg.host, () => {
+          listener.off("error", reject);
+          resolve();
+        });
+      });
       log("info", "listening", { port: cfg.port });
       return server;
     },
     async close() {
-      for (const c of calls.values()) c.session?.end();
-      calls.clear();
+      for (const c of calls.values()) removeCall(c);
       wss.close();
       await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
     },

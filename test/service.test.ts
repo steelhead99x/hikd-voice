@@ -11,7 +11,14 @@ const DID = "+15550001111";
 
 async function setup(extra: Record<string, string> = {}) {
   const { pub, sign } = await ed25519Pair();
-  const cfg = loadConfig(baseEnv({ TELNYX_PUBLIC_KEY: pub, ALLOWED_NUMBERS: DID, PORT: "0", HOST: "127.0.0.1", ...extra }));
+  const cfg = loadConfig(baseEnv({
+    TELNYX_PUBLIC_KEY: pub,
+    ALLOWED_NUMBERS: DID,
+    PORT: "0",
+    HOST: "127.0.0.1",
+    MEMORY_DB_URL: "file::memory:",
+    ...extra,
+  }));
   const actions: { action: string; body: Record<string, unknown> }[] = [];
   const fakeFetch = (async (url: string, init?: RequestInit) => {
     actions.push({ action: String(url).split("/actions/")[1] ?? String(url), body: JSON.parse(String(init?.body ?? "{}")) });
@@ -20,6 +27,7 @@ async function setup(extra: Record<string, string> = {}) {
   const logs: string[] = [];
   const svc = createVoiceService(cfg, {
     telnyx: new TelnyxClient("KEY", "https://telnyx.test/v2", fakeFetch),
+    fetch: async () => new Response(null, { status: 503 }),
     log: (_l, msg, f) => logs.push(`${msg} ${JSON.stringify(f ?? {})}`),
   });
   const signed = async (body: object) => {
@@ -53,6 +61,8 @@ test("calls to numbers off the allowlist are rejected, allowed ones answered wit
   const good = await signed(initiated("c-good"));
   assert.equal((await svc.handleWebhook(good.raw, good.headers)).status, 200);
   assert.equal((await svc.handleWebhook(good.raw, good.headers)).body, "duplicate");
+  const duplicateCall = await signed(initiated("c-good"));
+  assert.equal((await svc.handleWebhook(duplicateCall.raw, duplicateCall.headers)).status, 200);
   await tick();
   assert.deepEqual(actions.map((a) => a.action), ["reject", "answer"]);
   const url = new URL(String(actions[1]!.body.stream_url));
@@ -105,4 +115,38 @@ test("media socket needs a valid token for a live call", async () => {
   await tick();
   assert.equal(await attempt(good.search), "rejected", "no reconnect after hangup");
   await svc.close();
+});
+
+test("a reconnected media socket can start a session and is closed on carrier hangup", async (t) => {
+  const { svc, signed, actions, logs } = await setup();
+  t.after(() => svc.close());
+  const server = await svc.listen();
+  const port = (server.address() as AddressInfo).port;
+  const callId = "c-reconnect";
+  const init = await signed(initiated(callId));
+  await svc.handleWebhook(init.raw, init.headers);
+  await tick();
+  const url = new URL(String(actions[0]!.body.stream_url));
+  const openMedia = async () => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/telnyx/media${url.search}`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", resolve);
+      ws.once("error", reject);
+    });
+    ws.send(JSON.stringify({ event: "start", start: {} }));
+    return ws;
+  };
+
+  const first = await openMedia();
+  await t.waitFor(() => assert.equal(logs.filter((log) => log.startsWith("session started")).length, 1));
+  const closed = new Promise<void>((resolve) => first.once("close", () => resolve()));
+  first.close();
+  await closed;
+  const second = await openMedia();
+  await t.waitFor(() => assert.equal(logs.filter((log) => log.startsWith("session started")).length, 2));
+  const hungUp = new Promise<void>((resolve) => second.once("close", () => resolve()));
+  const hangup = await signed({ data: { id: "h2", event_type: "call.hangup", payload: { call_control_id: callId } } });
+  await svc.handleWebhook(hangup.raw, hangup.headers);
+  await hungUp;
+  assert.equal(svc.activeCalls, 0);
 });

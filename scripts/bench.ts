@@ -29,13 +29,14 @@ async function main() {
   // Prime: synthesize a phrase and use it as the STT input so the test needs no fixtures.
   const prompt = await voice.synthesizePcm("Hi, I'd like to book a meeting for next Tuesday afternoon.");
   const core = await loadAudioCore();
-  const convert = createChain(core, prompt.sampleRate, 16000);
+  const sttRate = cfg.stt.sampleRate ?? 16000;
+  const convert = createChain(core, prompt.sampleRate, sttRate);
   const audio = convert.process(prompt.pcm);
   convert.free();
   const stt: number[] = [], ttft: number[] = [], clause: number[] = [], tts: number[] = [], estimatedTurns: number[] = [];
   for (let i = 0; i < rounds; i++) {
     let t = performance.now();
-    const text = await voice.transcribePcm(audio, 16000);
+    const text = await voice.transcribePcm(audio, sttRate);
     if (!text) throw new Error("transcription returned no text");
     const sttMs = performance.now() - t;
     stt.push(sttMs);

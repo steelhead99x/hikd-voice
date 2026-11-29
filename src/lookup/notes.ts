@@ -10,7 +10,13 @@ export interface HttpSink {
 async function postJson(sink: HttpSink, body: unknown, timeoutMs: number): Promise<Response> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (sink.authHeader && sink.authValue) headers[sink.authHeader] = sink.authValue;
-  return (sink.fetch ?? fetch)(sink.url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+  return (sink.fetch ?? fetch)(sink.url, {
+    method: "POST",
+    redirect: "error",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
 }
 
 export interface CallbackNote {
