@@ -102,6 +102,8 @@ calendar and note sinks. Telnyx, STT, and TTS are outside this benchmark. The re
 per-category scores, tool events, replies, and median and p95 completed-turn times. Those times
 cover text and tool work. Use the voice rehearsal for audio latency. Exit codes are 0 for all
 cases passing, 1 for capability failures, and 2 for setup or model request errors.
+Set `EVAL_MAX_OUTPUT_TOKENS` to apply a per-generation output limit. The report records the
+limit. Compare runs with the same limit, model settings, and fixture version.
 
 ## Security
 See [SECURITY.md](SECURITY.md): signed webhooks with a replay window, per-call media tokens, number
