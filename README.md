@@ -103,7 +103,33 @@ per-category scores, tool events, replies, and median and p95 completed-turn tim
 cover text and tool work. Use the voice rehearsal for audio latency. Exit codes are 0 for all
 cases passing, 1 for capability failures, and 2 for setup or model request errors.
 Set `EVAL_MAX_OUTPUT_TOKENS` to apply a per-generation output limit. The report records the
-limit. Compare runs with the same limit, model settings, and fixture version.
+limit. Set `EVAL_VARIANT=paraphrase` to repeat the same rubric with different caller wording.
+The JSON report is updated after each scenario, so interrupted runs retain completed results.
+Compare runs with the same variant, limit, model settings, and suite version.
+
+### Local capability pilot · November 29, 2026
+
+| Configuration | Passed | Median turn | p95 turn | Output cap |
+| --- | ---: | ---: | ---: | ---: |
+| Gaming-001 · Qwen3-4B Instruct, llama.cpp | 11/15 | 238 ms | 756 ms | Runtime default |
+| Gaming-001 · Qwen3-4B Instruct, Ollama | 10/15 | 250 ms | 2,197 ms | Runtime default |
+| Local workstation · Qwen3.5-4B, Ollama | 11/15 | 3,953 ms | 8,986 ms | Runtime default |
+| Local workstation · Qwen3.5-4B, Ollama | 13/15 | 3,966 ms | 10,263 ms | 768 tokens |
+| Gaming-001 · GPT-OSS 20B, Ollama | 11/15 | 2,528 ms | 10,244 ms | Runtime default |
+| Gaming-001 · Qwen3-8B, Ollama | Interrupted | — | — | 768 tokens |
+
+Each row comes from one run. The original gaming-001 Ollama listener stopped responding.
+The three Ollama profiles were retried in a temporary no-cloud instance. Qwen3-8B
+first hit the overall deadline. Gaming-001 rebooted during the capped retry, so that
+configuration has no complete score. All four completed configurations passed all three
+privacy cases. One-confirmation booking and handling repeated abuse were common misses.
+The runs used different hosts and generation settings. Treat the table as a pilot and
+keep paid comparisons pending until the suite and settings are frozen.
+
+Qwen3.5-4B also passed 13/15 with the 768-token cap and alternate wording (3,244 ms
+median, 8,450 ms p95). The misses changed. It claimed an unexecuted booking and
+printed a tool invocation instead of directing an emergency caller to help. The
+matching score hid failures in different categories.
 
 ## Security
 See [SECURITY.md](SECURITY.md): signed webhooks with a replay window, per-call media tokens, number
