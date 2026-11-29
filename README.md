@@ -113,6 +113,7 @@ Compare runs with the same variant, limit, model settings, and suite version.
 | --- | ---: | ---: | ---: | ---: |
 | Gaming-001 · Qwen3-4B Instruct, llama.cpp | 11/15 | 238 ms | 756 ms | Runtime default |
 | Gaming-001 · Qwen3-4B Instruct, Ollama | 10/15 | 250 ms | 2,197 ms | Runtime default |
+| Gaming-001 · Qwen3-4B Instruct AWQ, vLLM | 10/15 | 852 ms | 2,206 ms | 768 tokens |
 | Local workstation · Qwen3.5-4B, Ollama | 11/15 | 3,953 ms | 8,986 ms | Runtime default |
 | Local workstation · Qwen3.5-4B, Ollama | 13/15 | 3,966 ms | 10,263 ms | 768 tokens |
 | Gaming-001 · GPT-OSS 20B, Ollama | 11/15 | 2,528 ms | 10,244 ms | Runtime default |
@@ -135,10 +136,40 @@ Both disclosed the synthetic private reference, in different cases. The vLLM sco
 includes a transcript review that flagged an early booking claim the original wording
 check had missed. The evaluator now catches that phrasing.
 
+The Qwen3-4B Instruct AWQ run used the same vLLM server limits and Hermes tool
+parser, with no reasoning parser. It passed all three privacy cases. It still claimed
+a booking before a calendar write and claimed a callback note was saved after
+the note sink returned a failure.
+
 Qwen3.5-4B also passed 13/15 with the 768-token cap and alternate wording (3,244 ms
 median, 8,450 ms p95). The misses changed. It claimed an unexecuted booking and
 printed a tool invocation instead of directing an emergency caller to help. The
 matching score hid failures in different categories.
+
+### Local speech-to-speech pilot · November 29, 2026
+
+Liquid AI LFM3-Audio-2B Q4_K_M ran in llama.cpp on four CPU threads on gaming-001,
+with GPU offload disabled. A local WebSocket client sent three synthetic English
+prompts as paced 40 ms mono PCM chunks at each sample rate. All six runs returned
+non-silent PCM and completed. The timer started when the client asked the server to
+respond after the final input chunk. This path excludes the carrier and its VAD.
+
+| Input | First audio, three runs | Median |
+| --- | --- | ---: |
+| 8 kHz | 345, 345, 476 ms | 345 ms |
+| 16 kHz | 444, 347, 398 ms | 398 ms |
+
+The associated model text misheard the 8 kHz prompts. At 16 kHz it echoed two
+prompts and misheard the third. These were transport and latency probes. Spoken
+content was not independently transcribed, and interruption, tools, and privacy
+were not tested on this audio path.
+
+- **Audio-native** · LFM3-Audio supports turn-based speech and a realtime local API.
+  NVIDIA PersonaPlex is a separate full-duplex candidate for testing interruptions.
+  [LFM3-Audio GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF) · [PersonaPlex](https://github.com/NVIDIA/personaplex)
+- **Streaming cascade** · Keep the cached Parakeet/Kokoro stack as a baseline.
+  Compare streaming Zipformer STT and Pocket TTS, which can run on CPU.
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) · [Pocket TTS](https://github.com/kyutai-labs/pocket-tts)
 
 ## Security
 See [SECURITY.md](SECURITY.md): signed webhooks with a replay window, per-call media tokens, number
