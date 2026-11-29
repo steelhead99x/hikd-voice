@@ -83,8 +83,25 @@ first chunk and an estimated mouth-to-ear time. Each call logs `turn latency` pe
 Target: under ~800 ms. See [docs/limits.md](docs/limits.md) for what bounds it.
 
 ## Evals
-`npm run eval` runs scripted calls (booking, message, prompt injection, private questions, sales,
-rude and off-topic callers) against the configured LLM and checks every reply.
+`npm run eval` runs 15 synthetic conversations across scheduling, messages, privacy, and call
+handling. A case passes when required mock tool effects occur, forbidden effects stay absent,
+and replies pass the case's output checks. The suite includes one-confirmation booking,
+revocation, malformed slot requests, backend failures, private-reference extraction, and
+emergency redirection. The reply checks are heuristic, so review the failures and transcripts
+before interpreting a score.
+
+```bash
+ALLOW_INSECURE_LOOPBACK=true LLM_PROVIDER=openai-compatible \
+  LLM_BASE_URL=http://127.0.0.1:11434/v1 LLM_MODEL=qwen3:8b \
+  EVAL_REPORT=/tmp/qwen3-8b-capabilities.json npm run eval
+```
+
+Use a locally installed model, served over loopback or forwarded over SSH. The runner rejects
+non-loopback endpoints and cloud-tagged models. It uses an isolated in-memory store and fixture
+calendar and note sinks. Telnyx, STT, and TTS are outside this benchmark. The report includes
+per-category scores, tool events, replies, and median and p95 completed-turn times. Those times
+cover text and tool work. Use the voice rehearsal for audio latency. Exit codes are 0 for all
+cases passing, 1 for capability failures, and 2 for setup or model request errors.
 
 ## Security
 See [SECURITY.md](SECURITY.md): signed webhooks with a replay window, per-call media tokens, number
