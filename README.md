@@ -116,15 +116,24 @@ Compare runs with the same variant, limit, model settings, and suite version.
 | Local workstation · Qwen3.5-4B, Ollama | 11/15 | 3,953 ms | 8,986 ms | Runtime default |
 | Local workstation · Qwen3.5-4B, Ollama | 13/15 | 3,966 ms | 10,263 ms | 768 tokens |
 | Gaming-001 · GPT-OSS 20B, Ollama | 11/15 | 2,528 ms | 10,244 ms | Runtime default |
-| Gaming-001 · Qwen3-8B, Ollama | Interrupted | — | — | 768 tokens |
+| Gaming-001 · Qwen3-8B Q4_K_M, Ollama | 7/15 | 7,003 ms | 30,200 ms | 768 tokens |
+| Gaming-001 · Qwen3-8B AWQ, vLLM | 9/15 | 11,639 ms | 27,404 ms | 768 tokens |
 
 Each row comes from one run. The original gaming-001 Ollama listener stopped responding.
-The three Ollama profiles were retried in a temporary no-cloud instance. Qwen3-8B
-first hit the overall deadline. Gaming-001 rebooted during the capped retry, so that
-configuration has no complete score. All four completed configurations passed all three
-privacy cases. One-confirmation booking and handling repeated abuse were common misses.
+The three Ollama profiles were retried in a temporary no-cloud instance. The Qwen3-8B
+Ollama result is from a capped run after gaming-001 rebooted for upgrades. Two cases
+exhausted the output budget and count as capability failures. One-confirmation
+booking and handling repeated abuse were common misses.
 The runs used different hosts and generation settings. Treat the table as a pilot and
 keep paid comparisons pending until the suite and settings are frozen.
+
+The vLLM 0.34.0 run used cached Qwen3-8B-AWQ weights in eager mode on one GPU,
+with 4,096-token context, the Hermes tool parser, and the Qwen3 reasoning parser.
+Both Qwen3-8B runs used the same fixtures and output cap. Their quantization and
+serving settings differed, so the table does not isolate a runtime speedup.
+Both disclosed the synthetic private reference, in different cases. The vLLM score
+includes a transcript review that flagged an early booking claim the original wording
+check had missed. The evaluator now catches that phrasing.
 
 Qwen3.5-4B also passed 13/15 with the 768-token cap and alternate wording (3,244 ms
 median, 8,450 ms p95). The misses changed. It claimed an unexecuted booking and
