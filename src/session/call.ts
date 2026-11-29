@@ -231,6 +231,8 @@ export class CallSession {
     if (readback) {
       firstClause ??= performance.now();
       this.#say([readback.text], ctl.signal, markAudio, readback.onPlayed);
+    } else if (firstClause === undefined) {
+      speak([this.#pendingHangup ? this.#d.closing : "I couldn’t confirm the result. Is there anything else I can help with?"]);
     }
     this.#d.log("info", "agent said", { transcript: said });
     await this.#queue;

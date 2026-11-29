@@ -1,10 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { Agent } from "@mastra/core/agent";
 import { loadAudioCore } from "../src/audio/core.ts";
 import { createChain } from "../src/audio/chain.ts";
+import { loadConfig } from "../src/config.ts";
 import { SentenceChunker } from "../src/session/sentences.ts";
-import { isNoise } from "../src/session/call.ts";
+import { CallSession, isNoise } from "../src/session/call.ts";
+import { TelephonyCodec } from "../src/telnyx/codec.ts";
 import { e2eeProvider, E2eeUnavailableError } from "../src/transport/e2ee.ts";
+import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
+import { baseEnv } from "./helpers.ts";
 
 test("sentence chunker cuts early clause, then sentences, keeps abbreviations", () => {
   const c = new SentenceChunker();
@@ -18,6 +23,41 @@ test("sentence chunker cuts early clause, then sentences, keeps abbreviations", 
 test("noise transcripts are ignored", () => {
   assert.equal(isNoise("Thank you."), true);
   assert.equal(isNoise("I'd like to book a call"), false);
+});
+
+test("a model turn with no spoken text gets a neutral reply", async (t) => {
+  const cfg = loadConfig(baseEnv({ TTS_FORMAT: "pcm" }));
+  const core = await loadAudioCore();
+  const codec = new TelephonyCodec(core, "PCMU", 8000);
+  const spoken: string[] = [];
+  const voice = new OpenAICompatibleVoice({
+    listening: cfg.stt,
+    speech: cfg.tts,
+    fetch: async (url, init) => {
+      if (String(url).endsWith("/transcriptions")) return Response.json({ text: "Can you help me?" });
+      spoken.push(JSON.parse(String(init?.body)).input);
+      return new Response(new Uint8Array(960));
+    },
+  });
+  const agent = {
+    async stream() {
+      return { textStream: new ReadableStream<string>({ start: (controller) => controller.close() }) };
+    },
+  } as Agent;
+  const session = new CallSession({
+    cfg, core, codec, voice, agent,
+    memory: { thread: "call", resource: "call", options: {} },
+    speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
+    send: () => {}, hangup: () => {}, log: () => {},
+  });
+  t.after(() => session.end());
+  session.start();
+  await t.waitFor(() => assert.equal(spoken[0], "Hello"));
+  const speech = codec.encode(new Int16Array(160).map((_, i) => Math.round(8000 * Math.sin(i / 3))));
+  const silence = codec.encode(new Int16Array(160));
+  for (let i = 0; i < 20; i++) session.onMedia(speech);
+  for (let elapsed = 0; elapsed <= cfg.turn.endSilenceMs; elapsed += 20) session.onMedia(silence);
+  await t.waitFor(() => assert.match(spoken[1] ?? "", /couldn’t confirm the result/));
 });
 
 test("audio core: mu-law round trip, resampling lengths, VAD", async () => {
