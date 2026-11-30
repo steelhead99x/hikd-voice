@@ -81,19 +81,28 @@ export async function subscribeTrack(
   timeoutMs = 15_000,
 ): Promise<{ stop: () => void }> {
   let stopped = false;
-  const remote = relay.consumeOrigin.request(path, { announced: true });
   const run = (async () => {
-    const active = await waitForActive(remote, timeoutMs);
-    if (stopped) return;
-    const sub = active.track(trackName).subscribe({ priority: 0 });
-    for (;;) {
-      if (stopped) return;
-      const group = await sub.recvGroup();
-      if (!group) break;
-      for (;;) {
-        const frame = await group.readFrame();
-        if (!frame) break;
-        if (!stopped) onPayload(frame.payload);
+    // Keep trying so a long-lived GPU still accepts offers after a quiet start
+    // (waitForActive must not be a one-shot 15s window).
+    while (!stopped) {
+      const remote = relay.consumeOrigin.request(path, { announced: true });
+      try {
+        const active = await waitForActive(remote, timeoutMs);
+        if (stopped) return;
+        const sub = active.track(trackName).subscribe({ priority: 0 });
+        for (;;) {
+          if (stopped) return;
+          const group = await sub.recvGroup();
+          if (!group) break;
+          for (;;) {
+            const frame = await group.readFrame();
+            if (!frame) break;
+            if (!stopped) onPayload(frame.payload);
+          }
+        }
+      } catch {
+        if (stopped) return;
+        await new Promise((r) => setTimeout(r, 500));
       }
     }
   })();
