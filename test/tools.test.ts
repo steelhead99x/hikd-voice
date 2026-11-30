@@ -239,3 +239,22 @@ test("feeder writes require an allowed caller, an allowed target, completed read
   assert.equal(await confirm(workflow), undefined);
   assert.deepEqual(posts, [{ version: 1, action: "feed_once", target: "demo-pen" }]);
 });
+
+test("yard availability uses the same caller allowlist as feeder changes", async () => {
+  let calls = 0;
+  const feeder = {
+    url: "https://feeder.example.test/control",
+    targets: new Set<string>(),
+    allowedCallers: new Set(["+12125550100"]),
+    fetch: async () => { calls++; return Response.json({ ok: true }); },
+  };
+  const yard = (callerE164?: string) => buildTools(ctx([], {
+    template: loadTemplates().get("moq-pro")!, callerE164, feeder,
+  }), new Set(["watch_yard"])).tools.watch_yard;
+  for (const caller of [undefined, "+12125550199"]) {
+    assert.deepEqual(await run(yard(caller), {}), { ok: false, reason: "feeder_caller_not_allowed" });
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual(await run(yard("+12125550100"), {}), { ok: true });
+  assert.equal(calls, 1);
+});

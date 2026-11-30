@@ -78,9 +78,12 @@ Several numbers can use different templates in the same service.
 Open [the scripted four-agent preview](demo/agents.html) in a browser to try the
 real-time intelligence roles with synthetic calls and tool results.
 
+[Product architecture, evidence and pilot acceptance tests](docs/product-architecture.md).
+
 The ranch template can use an HTTPS `FEEDER_URL` when the operator adds its tools
-to `ALLOWED_TOOLS`. State changes also require a target in `FEEDER_TARGETS`, an
-incoming number in `FEEDER_ALLOWED_CALLERS`, and a caller confirmation after
+to `ALLOWED_TOOLS`. All feeder operations, including yard availability, require an
+incoming number in `FEEDER_ALLOWED_CALLERS`. Changes also require a target
+in `FEEDER_TARGETS` and a caller confirmation after
 readback. The feeder must enforce its own authorization, quiet hours, and care
 limits. The request is a JSON POST containing `version: 1` and `action`. Feeding
 actions include `target`, and `feed_every` also includes `intervalMinutes`.

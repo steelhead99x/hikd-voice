@@ -64,3 +64,10 @@ test("the four built-in agent templates can be bound independently", () => {
   });
   assert.equal(new Set(descriptions).size, 4);
 });
+
+test("a destination has a single unambiguous product binding", () => {
+  const binding = "+12025550100=job-assistant";
+  assert.throws(() => parseNumberBindings(binding + ",+12025550100=night-operator"), /multiple templates/);
+  assert.throws(() => parseNumberBindings(binding + "=extra"), /NUMBER_TEMPLATES/);
+  assert.equal(parseNumberBindings(binding + "," + binding).size, 1);
+});

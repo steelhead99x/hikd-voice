@@ -77,15 +77,20 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   let feederAttempts = 0;
   const hasPendingTurn = (turn: number) => [proposal, message, feeder].some((pending) => pending?.turn === turn);
   const targetSchema = z.string().trim().min(1).max(50).regex(/^[a-z0-9][a-z0-9_-]*$/i);
+  function feederAccess() {
+    if (!ctx.feeder) return fail("feeder_not_configured");
+    if (!ctx.callerE164 || !ctx.feeder.allowedCallers.has(ctx.callerE164)) return fail("feeder_caller_not_allowed");
+    return { ok: true as const, sink: ctx.feeder };
+  }
   function prepareFeeder(
     input: NonNullable<typeof feeder>["input"],
     requestContext?: RequestContext,
     signal?: AbortSignal,
   ) {
-    if (!ctx.feeder) return fail("feeder_not_configured");
-    if (!ctx.callerE164 || !ctx.feeder.allowedCallers.has(ctx.callerE164)) return fail("feeder_caller_not_allowed");
+    const access = feederAccess();
+    if (!access.ok) return access;
     if (feederAttempts >= 3) return fail("feeder_limit_reached");
-    if (!ctx.feeder.targets.has(input.target)) return fail("unknown_feed_target");
+    if (!access.sink.targets.has(input.target)) return fail("unknown_feed_target");
     const turn = turnNumber(requestContext);
     if (turn === undefined || signal?.aborted || !ctx.readFeederProposal) return fail("need_explicit_confirmation");
     if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
@@ -330,8 +335,9 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       description: "Ask the configured feeder whether the yard view is available.",
       inputSchema: z.object({}),
       execute: async (_input, context) => {
-        if (!ctx.feeder) return fail("feeder_not_configured");
-        const available = await requestFeeder(ctx.feeder, { action: "watch_yard" }, context?.abortSignal);
+        const access = feederAccess();
+        if (!access.ok) return access;
+        const available = await requestFeeder(access.sink, { action: "watch_yard" }, context?.abortSignal);
         setToolReply(context?.requestContext, available ? "The yard view is available." : "I couldn’t confirm the yard view.");
         return { ok: available };
       },
