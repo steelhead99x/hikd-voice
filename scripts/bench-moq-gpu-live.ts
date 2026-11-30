@@ -126,14 +126,20 @@ async function oneCall(opts: {
     await new Promise((r) => setTimeout(r, 40));
   }
   const rate = opts.sampleRate;
-  const frame = Math.floor(rate * 0.02);
+  const frame = Math.floor(rate * 0.02) || 1;
+  const frameMs = 20;
   const tUtt = performance.now();
+  const sendPaced = async (pcm: Int16Array) => {
+    const tStart = performance.now();
+    await caller.sendAudio({ pcm16: pcm, sampleRate: rate, timestampMs: Date.now() });
+    const wait = frameMs - (performance.now() - tStart);
+    if (wait > 1) await new Promise((r) => setTimeout(r, wait));
+  };
   for (let i = 0; i < opts.pcm.length; i += frame) {
-    const slice = opts.pcm.subarray(i, i + frame);
-    await caller.sendAudio({ pcm16: slice, sampleRate: rate, timestampMs: Date.now() });
+    await sendPaced(opts.pcm.subarray(i, i + frame));
   }
-  const silence = new Int16Array(Math.floor(rate * 0.45));
-  await caller.sendAudio({ pcm16: silence, sampleRate: rate, timestampMs: Date.now() });
+  const silenceFrame = new Int16Array(frame);
+  for (let i = 0; i < 30; i++) await sendPaced(silenceFrame);
 
   const turnDeadline = performance.now() + opts.timeoutMs;
   while (performance.now() < turnDeadline) {

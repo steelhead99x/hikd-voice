@@ -274,9 +274,9 @@ function attachSession(
   void (async () => {
     try {
       const active = await waitForActive(remote, 15_000);
-      const sub = active.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions()).ordered();
+      const sub = active.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions());
       for (;;) {
-        const group = await sub.nextGroup();
+        const group = await sub.recvGroup();
         if (!group) break;
         for (;;) {
           const frame = await group.readFrame();
@@ -389,8 +389,8 @@ export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { tim
 
     const downActive = await waitForActive(down, timeoutMs);
     const upActive = await waitForActive(upRemote, timeoutMs);
-    const downSub = downActive.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions()).ordered();
-    const upSub = upActive.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions()).ordered();
+    const downSub = downActive.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions());
+    const upSub = upActive.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions());
 
     const t0 = performance.now();
     const pingGroup = downTrack.appendGroup();
@@ -472,9 +472,9 @@ export async function waitForActive(
   return active;
 }
 
-async function readFirstPayload(track: Moq.Track.Ordered, timeoutMs: number): Promise<Uint8Array> {
+async function readFirstPayload(track: Moq.Track.Subscriber, timeoutMs: number): Promise<Uint8Array> {
   const work = (async () => {
-    const group = await track.nextGroup();
+    const group = await track.recvGroup();
     if (!group) throw new Error("relay subscription ended before the first frame");
     const frame = await group.readFrame();
     if (!frame) throw new Error("empty first group from relay");
