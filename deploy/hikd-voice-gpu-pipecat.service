@@ -9,6 +9,7 @@ WorkingDirectory=/home/admin/code/hikd-voice
 Environment=PATH=/home/admin/.local/node/bin:/home/admin/.local/bin:/usr/bin:/bin
 Environment=GPU_FRAMEWORK=pipecat
 Environment=PIPECAT_URL=ws://127.0.0.1:7860
+Environment=PIPECAT_SHARED_CORE=true
 EnvironmentFile=/home/admin/.config/hikd-voice/gpu.env
 ExecStart=/home/admin/.local/node/bin/node --import tsx src/cli.ts serve
 Restart=always

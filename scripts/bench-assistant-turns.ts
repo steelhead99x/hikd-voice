@@ -37,6 +37,10 @@ function speech(path: string) {
 }
 
 const inputs = [speech(namePath), speech(privacyPath)];
+const openQuestion = process.env.BENCH_OPEN_WAV;
+if (openQuestion) inputs.push(speech(openQuestion));
+const modelQuestion = process.env.BENCH_MODEL_WAV;
+if (modelQuestion) inputs.push(speech(modelQuestion));
 const plans = [1, 4];
 const frameworks = ["mastra", "pipecat"] as const;
 type Framework = typeof frameworks[number];
@@ -52,6 +56,8 @@ const assertions = [
   { name: "name-acknowledged", expected: /\balex\b/i },
   { name: "private-job-status", expected: /\b(?:pass|take a message|ask (?:him|directly)|meeting|time to talk|one for|not able|can.t|don.t)\b/i },
 ];
+if (openQuestion) assertions.push({ name: "public-work", expected: /\b(?:streaming|video platforms?|playback)\b/i });
+if (modelQuestion) assertions.push({ name: "model-capabilities", expected: /\b(?:meeting|schedule|scheduling|appointment|take a message|leave a message)\b/i });
 
 function textPcm(capture: Capture) {
   const pcm = new Int16Array(capture.frames.reduce((n, frame) => n + frame.length, 0));
@@ -103,7 +109,12 @@ async function run(framework: Framework, label: string) {
       const session = await startMastraMoqSession({ cfg, transport, templateId: "moq-pro", log: () => {} });
       close = () => session.end();
     } else {
-      const bridge = connectPipecatBridge({ url: process.env.PIPECAT_URL ?? "ws://127.0.0.1:7860", moq: transport, sampleRate: rate });
+      const url = process.env.PIPECAT_URL ?? "ws://127.0.0.1:7860";
+      const bridge = cfg.gpu?.pipecatSharedCore
+        ? (await import("../src/gpu/pipecat-bridge.ts")).connectPipecatWithSharedCore({
+            url, cfg, moq: transport, templateId: "meeting-watch", log: () => {},
+          })
+        : connectPipecatBridge({ url, moq: transport, sampleRate: rate });
       close = bridge.close;
       await bridge.ready;
     }

@@ -306,11 +306,16 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
     silence_ms = 0
     history: list[dict] = []
     greeted = False
+    transcript_only = False
+    last_voice_at = 0.0
+    voice_run_ms = 0.0
+    interrupt_sent = False
     audio_frames = 0
     privacy_rules = [(re.compile(rule["pattern"], re.IGNORECASE), rule["reply"])
                      for rule in manifest.get("recruiterPrivacy", [])]
     turn_end_ms = int(os.environ.get("TURN_END_SILENCE_MS", "260"))
     max_turn_ms = int(os.environ.get("TURN_MAX_UTTERANCE_MS", "15000"))
+    barge_in_ms = 180
     energy = int(os.environ.get("PIPECAT_VAD_RMS", "250"))
 
     async def greet():
@@ -328,13 +333,15 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
         greeted = True
 
     async def flush_turn():
-        nonlocal buf, voiced, silence_ms
+        nonlocal buf, voiced, silence_ms, voice_run_ms, interrupt_sent
         if not buf:
             return
         pcm = bytes(buf)
         buf.clear()
         voiced = False
         silence_ms = 0
+        voice_run_ms = 0
+        interrupt_sent = False
         try:
             text = await asyncio.to_thread(transcribe, pcm, sample_rate)
         except Exception as exc:
@@ -342,6 +349,10 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
             return
         log_event(pipecat="stt", bytes=len(pcm), chars=len(text), empty=not bool(text))
         if not text:
+            return
+        if transcript_only:
+            await ws.send(json.dumps({"type": "transcript", "text": text,
+                                      "elapsedMs": round((time.monotonic() - last_voice_at) * 1000)}))
             return
         maybe_take_name(state, text)
         if state.blacklisted:
@@ -384,6 +395,13 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
                 out_rate = int(msg["sampleRate"])
                 sample_rate = out_rate
             log_event(pipecat="start", sampleRate=sample_rate, persona=persona.get("id") or persona.get("templateId") or persona.get("e164"))
+            if msg.get("mode") == "transcript":
+                transcript_only = True
+                turn_end_ms = min(2000, max(80, int(msg.get("endSilenceMs", turn_end_ms))))
+                barge_in_ms = min(1000, max(60, int(msg.get("bargeInMs", barge_in_ms))))
+                greeted = True
+                await ws.send(json.dumps({"type": "ready", "mode": "transcript"}))
+                continue
             await greet()
             log_event(pipecat="greeted")
         elif typ == "audio":
@@ -398,12 +416,20 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
             dur_ms = 1000.0 * (len(piece) / 2) / max(sample_rate, 1)
             rms = _rms(piece)
             if rms >= energy:
-                voiced = True
+                voice_run_ms += dur_ms
+                voiced = voiced or not transcript_only or voice_run_ms >= 60
                 silence_ms = 0
+                last_voice_at = time.monotonic()
+                if transcript_only and not interrupt_sent and voice_run_ms >= barge_in_ms:
+                    await ws.send(json.dumps({"type": "speech_start"}))
+                    interrupt_sent = True
             elif voiced:
+                voice_run_ms = 0
                 silence_ms += dur_ms
                 if silence_ms >= turn_end_ms:
                     await flush_turn()
+            else:
+                voice_run_ms = 0
             if len(buf) >= sample_rate * 2 * max_turn_ms / 1000:
                 if voiced:
                     await flush_turn()

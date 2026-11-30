@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { loadNameBlacklist } from "./assistant/screening.ts";
+import { signedCalendarBearer, type CalendarConfig } from "./calendar/client.ts";
 import { parseNumberBindings } from "./templates/index.ts";
 import { DEFAULT_MOQ_PROJECT, DEFAULT_MOQ_RELAY_URL, relayJwtFromEnv } from "./transport/moq-relay.ts";
+import type { RecordingConfig } from "./voice/recording.ts";
 
 function secretFromEnv(env: Env, inlineKey: string, fileKey: string): string | undefined {
   const inline = env[inlineKey]?.trim();
@@ -30,6 +32,7 @@ export interface EndpointConfig {
 }
 
 export interface Config {
+  recording?: RecordingConfig;
   port: number;
   host: string;
   /** Public wss:// URL Telnyx connects to for media (this server, or a proxy in front of it). */
@@ -65,6 +68,8 @@ export interface Config {
     name: string;
     instructions?: string;
     greeting?: string;
+    publicWork?: string;
+    bookingPageSpoken?: string;
   };
   turn: {
     vadMarginDb: number;
@@ -84,12 +89,12 @@ export interface Config {
   /** Comma-separated caller-name blacklist (also CALLER_NAME_BLACKLIST_FILE). Not stored in the repo. */
   callerNameBlacklist: string[];
   frameworks?: { numberBindingsRaw?: string };
-  gpu?: { id?: "gaming-001" | "alienware"; framework?: "mastra" | "pipecat"; keepWarmMs: number };
+  gpu?: { id?: "gaming-001" | "alienware"; framework?: "mastra" | "pipecat"; keepWarmMs: number; pipecatSharedCore?: boolean };
   templates: { dirs: string[]; numberBindings: Map<string, string>; defaultId: string };
   /** Global tool allowlist, intersected with each template's tool list. */
   allowedTools: Set<string>;
   memory: { dbUrl: string; dbAuthToken?: string; hashSecret: string; embedder?: EndpointConfig; observerModel?: EndpointConfig };
-  calendar?: { slotsUrl: string; bookUrl: string; authHeader?: string; authValue?: string };
+  calendar?: CalendarConfig;
   numberLookup: { enabled: boolean; ttlHours: number };
   feeder?: { url: string; targets: Set<string>; allowedCallers: Set<string>; authHeader?: string; authValue?: string };
   notes?: { url: string; authHeader?: string; authValue?: string };
@@ -156,6 +161,33 @@ function endpoint(env: Env, prefix: string, allowLoopback: boolean, modelDefault
   };
 }
 
+function calendarConfig(env: Env, allowLoopback: boolean): CalendarConfig | undefined {
+  const client = env.CALENDAR_JWT_CLIENT_ID?.trim();
+  const file = env.CALENDAR_JWT_PRIVATE_JWK_FILE?.trim();
+  const signed = Boolean(client || file);
+  if (!env.CALENDAR_SLOTS_URL && !env.CALENDAR_BOOK_URL && !signed) return undefined;
+  const slotsUrl = assertSecureUrl(req(env, "CALENDAR_SLOTS_URL"), "CALENDAR_SLOTS_URL", allowLoopback);
+  const bookUrl = assertSecureUrl(req(env, "CALENDAR_BOOK_URL"), "CALENDAR_BOOK_URL", allowLoopback);
+  if (!signed) {
+    return { slotsUrl, bookUrl, authHeader: env.CALENDAR_AUTH_HEADER || undefined, authValue: env.CALENDAR_AUTH_VALUE || undefined };
+  }
+  if (!client || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(client) || !file) {
+    throw new ConfigError("set a valid CALENDAR_JWT_CLIENT_ID and CALENDAR_JWT_PRIVATE_JWK_FILE");
+  }
+  if (env.CALENDAR_AUTH_HEADER || env.CALENDAR_AUTH_VALUE) {
+    throw new ConfigError("choose either signed calendar JWT or static calendar authentication");
+  }
+  const audience = new URL(slotsUrl).origin;
+  if (!audience.startsWith("https://") || audience !== new URL(bookUrl).origin) {
+    throw new ConfigError("calendar JWT endpoints must share an HTTPS origin");
+  }
+  try {
+    return { slotsUrl, bookUrl, signedBearer: signedCalendarBearer(readFileSync(file, "utf8"), client, audience) };
+  } catch {
+    throw new ConfigError("CALENDAR_JWT_PRIVATE_JWK_FILE must contain a readable Ed25519 private JWK");
+  }
+}
+
 export function loadConfig(env: Env = process.env): Config {
   const gpuOutbound = env.GPU_ID === "gaming-001" || env.GPU_ID === "alienware";
   const allowLoopback = bool(env, "ALLOW_INSECURE_LOOPBACK", false);
@@ -185,7 +217,26 @@ export function loadConfig(env: Env = process.env): Config {
   if (sttSampleRate !== 8000 && sttSampleRate !== 16000) throw new ConfigError("STT_SAMPLE_RATE must be 8000 or 16000");
   if (ttsFormat !== "wav" && ttsFormat !== "pcm") throw new ConfigError("TTS_FORMAT must be wav or pcm");
   const moqUrl = env.MOQ_MIRROR_URL?.trim();
+  const recordingGateway = env.RECORDING_MAILER_URL?.trim();
+  const recording = env.RECORDING_SPOOL_DIR?.trim() ? {
+    spoolDir: req(env, "RECORDING_SPOOL_DIR"),
+    accountId: recordingGateway ? undefined : req(env, "RECORDING_CF_ACCOUNT_ID"),
+    gatewayUrl: recordingGateway ? assertSecureUrl(recordingGateway, "RECORDING_MAILER_URL", allowLoopback) : undefined,
+    token: recordingGateway ? secretFromEnv(env, "RECORDING_MAILER_TOKEN", "RECORDING_MAILER_TOKEN_FILE") :
+      secretFromEnv(env, "RECORDING_CF_API_TOKEN", "RECORDING_CF_API_TOKEN_FILE"),
+    from: req(env, "RECORDING_EMAIL_FROM"),
+    to: req(env, "RECORDING_EMAIL_TO"),
+    ffmpeg: env.RECORDING_FFMPEG_PATH?.trim() || undefined,
+  } : undefined;
+  if (recording && (!recording.token || (!recording.gatewayUrl && !/^[a-f0-9]{32}$/i.test(recording.accountId ?? "")) ||
+      ![recording.from, recording.to].every((email) => /^[^\s<>@,]+@[^\s<>@,]+\.[^\s<>@,]+$/.test(email)))) {
+    throw new ConfigError("Recording delivery requires valid sender, recipient, Cloudflare account and sending token");
+  }
+  if (recording && num(env, "MAX_CALL_SECONDS", 600) > 900) {
+    throw new ConfigError("MAX_CALL_SECONDS must be at most 900 for recording attachments");
+  }
   return {
+    ...(recording?.token ? { recording: { ...recording, token: recording.token } } : {}),
     port: num(env, "PORT", 8787),
     host: env.HOST ?? "0.0.0.0",
     publicMediaUrl: gpuOutbound
@@ -232,6 +283,8 @@ export function loadConfig(env: Env = process.env): Config {
       name: env.AGENT_NAME ?? "Phone assistant",
       instructions: env.AGENT_INSTRUCTIONS || undefined,
       greeting: env.AGENT_GREETING || undefined,
+      publicWork: env.AGENT_PUBLIC_WORK?.trim() || undefined,
+      bookingPageSpoken: env.BOOKING_PAGE_SPOKEN?.trim() || undefined,
     },
     turn: {
       vadMarginDb: num(env, "VAD_MARGIN_DB", 9),
@@ -264,6 +317,7 @@ export function loadConfig(env: Env = process.env): Config {
       id: env.GPU_ID === "alienware" || env.GPU_ID === "gaming-001" ? env.GPU_ID : undefined,
       framework: env.GPU_FRAMEWORK === "pipecat" || env.GPU_FRAMEWORK === "mastra" ? env.GPU_FRAMEWORK : undefined,
       keepWarmMs: num(env, "KEEP_WARM_MS", 30_000),
+      pipecatSharedCore: bool(env, "PIPECAT_SHARED_CORE", false),
     },
     templates: {
       dirs: (env.TEMPLATE_DIRS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
@@ -285,14 +339,7 @@ export function loadConfig(env: Env = process.env): Config {
       embedder: env.EMBED_BASE_URL ? endpoint(env, "EMBED", allowLoopback) : undefined,
       observerModel: env.OBSERVER_BASE_URL ? endpoint(env, "OBSERVER", allowLoopback) : undefined,
     },
-    calendar: env.CALENDAR_SLOTS_URL
-      ? {
-          slotsUrl: assertSecureUrl(env.CALENDAR_SLOTS_URL, "CALENDAR_SLOTS_URL", allowLoopback),
-          bookUrl: assertSecureUrl(req(env, "CALENDAR_BOOK_URL"), "CALENDAR_BOOK_URL", allowLoopback),
-          authHeader: env.CALENDAR_AUTH_HEADER || undefined,
-          authValue: env.CALENDAR_AUTH_VALUE || undefined,
-        }
-      : undefined,
+    calendar: calendarConfig(env, allowLoopback),
     numberLookup: { enabled: bool(env, "CALLER_LOOKUP_ENABLED", false), ttlHours: num(env, "CALLER_LOOKUP_TTL_HOURS", 168) },
     feeder: env.FEEDER_URL ? {
       url: assertSecureUrl(env.FEEDER_URL, "FEEDER_URL", allowLoopback),

@@ -1,9 +1,8 @@
-# Assistant A — Pipecat pipeline
+# Assistant A — Python speech frontend
 
-This runner uses the **same shared core** as the Mastra hikd-voice process (Assistant B):
+With `PIPECAT_SHARED_CORE=true` on the GPU unit, the Python process detects speech and transcribes it. The same Node conversation session used by Mastra owns caller state, memory, tool execution, readback, response audio, and recording consent.
 
-- Booking on `https://uc.hikd.ai/webhooks/telnyx/assistant/{slots,book}`
-- Messages and call summaries
+- Calendar booking and callback delivery when the configured backends are available
 - Recruiter guardrails and no default transfer (shield Kyle)
 - Name first, then Kyle/KD only if asked
 - Caller-name blacklist from `CALLER_NAME_BLACKLIST` / `CALLER_NAME_BLACKLIST_FILE` (never in the repo)
@@ -32,6 +31,7 @@ The GPU process (`GPU_FRAMEWORK=pipecat`) decrypts MoQ audio and bridges PCM to 
 ```
 python3 assistants/pipecat/pipeline.py
 # PIPECAT_URL=ws://127.0.0.1:7860 on the GPU
+# PIPECAT_SHARED_CORE=true on the GPU
 ```
 
-`screening.py` must stay behavior-identical to `src/assistant/screening.ts`. The Mastra assistant (B) already uses `@mastra/core` Agent, Memory, and `createTool`.
+The localhost protocol negotiates transcript mode at startup. The Python frontend sends speech-start and transcript events over that same socket. The shared core plays the confirmation readback before it accepts a write. `PIPECAT_SHARED_CORE=false` retains the older independent Python generation mode for compatibility and comparison. That mode has no tool or recording delivery integration.

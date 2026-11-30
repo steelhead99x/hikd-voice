@@ -202,6 +202,8 @@ test("a named earlier opening uses saved contact details and still needs confirm
   const workflow = buildTools(ctx(log), new Set(["get_available_times", "book_meeting"]));
   await confirm(workflow, "I'm Pat Lee. My email is pat at example dot com.", 1);
   assert.equal(workflow.preferredTool("Could you check the calendar?"), "get_available_times");
+  assert.match((await confirm(workflow, "Please check for the next available meeting time.", 1)) ?? "", /Which opening works/);
+  assert.equal(workflow.preferredTool("Please do not check for available meeting times."), undefined);
   assert.equal(workflow.preferredTool("I already checked your calendar. Skip the check."), undefined);
   await run(workflow.tools.get_available_times, {}, "Check the calendar", 1);
   await confirm(workflow, "I prefer the earlier time.", 2);
@@ -391,7 +393,10 @@ test("a fake blacklisted name cannot book, and a message is flagged without sayi
   const notes: { body: Record<string, unknown> }[] = [];
   const booked = buildTools(ctx(calendarLog, { screening }), new Set(["get_available_times", "book_meeting"]));
   const listed = await run(booked.tools.get_available_times, {});
-  assert.equal(listed.ok, true, "times may be listed before a name is recorded");
+  assert.deepEqual(listed, { ok: false, reason: "caller_name_required" });
+  assert.deepEqual(calendarLog, []);
+  screening.recordName("Pat Lee");
+  assert.equal((await run(booked.tools.get_available_times, {})).ok, true);
   const context = voiceTurnContext("Read it back", 1);
   const attempt = await booked.tools.book_meeting.execute(
     { slotId: 11, startAt: slots[0]!.startAt, name: "Mabel Testblock", email: "mabel@example.test", topic: "Intro" },

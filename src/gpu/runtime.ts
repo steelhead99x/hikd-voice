@@ -17,9 +17,10 @@ import {
 } from "./control.ts";
 import { offerBroadcastPath } from "../transport/moq-relay.ts";
 import type { GpuId } from "./health.ts";
-import { connectPipecatBridge } from "./pipecat-bridge.ts";
+import { connectPipecatBridge, connectPipecatWithSharedCore } from "./pipecat-bridge.ts";
 import { startMastraMoqSession } from "./run-session.ts";
 import { startKeepWarm, type WarmStatus } from "./warmup.ts";
+import { recordingOutbox } from "../voice/recording.ts";
 
 export interface GpuRuntime {
   stop(): Promise<void>;
@@ -30,6 +31,10 @@ export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: 
   if (!cfg.e2eeRootSecret) throw new Error("E2EE_ROOT_SECRET is required on the GPU");
   const gpuId = (cfg.gpu?.id ?? "gaming-001") as GpuId;
   const framework = (cfg.gpu?.framework ?? "mastra") as AssistantFramework;
+  if (cfg.recording && framework === "pipecat" && !cfg.gpu?.pipecatSharedCore) {
+    throw new Error("Recording with Pipecat requires PIPECAT_SHARED_CORE");
+  }
+  const recordings = cfg.recording ? recordingOutbox(cfg.recording, log) : undefined;
   const rind = await loadRind();
   const root = parseRootSecret(cfg.e2eeRootSecret);
   const relay: MoqRelayConnectOptions = {
@@ -102,7 +107,9 @@ export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: 
         }
         if (framework === "pipecat") {
           const url = opts.pipecatUrl ?? process.env.PIPECAT_URL?.trim() ?? "ws://127.0.0.1:7860";
-          const bridge = connectPipecatBridge({ url, moq: transport, sampleRate: cfg.telnyx.sampleRate, onClose: done });
+          const bridge = cfg.gpu?.pipecatSharedCore
+            ? connectPipecatWithSharedCore({ url, cfg, moq: transport, templateId: offer.templateId, log, onClose: done })
+            : connectPipecatBridge({ url, moq: transport, sampleRate: cfg.telnyx.sampleRate, onClose: done });
           closeSession = bridge.close;
           await bridge.ready;
           return;
@@ -129,6 +136,7 @@ export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: 
         try { c(); } catch { /* already */ }
       }
       offerConn.close();
+      await recordings?.close();
     },
   };
 }

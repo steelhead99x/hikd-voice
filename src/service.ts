@@ -12,6 +12,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { Memory } from "@mastra/memory";
 import { createCallAgent, llmProviderOptions } from "./agent/index.ts";
 import { loadAudioCore, type AudioCore } from "./audio/core.ts";
+import { recordingOutbox } from "./voice/recording.ts";
 import { CalendarClient } from "./calendar/client.ts";
 import type { Config } from "./config.ts";
 import { areaCodeInfo, localTime, normalizeNanp } from "./lookup/area-code.ts";
@@ -71,6 +72,7 @@ const header = (h: Record<string, string | string[] | undefined>, k: string) => 
 export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}): VoiceService {
   if (cfg.moqMirror) throw new Error("MOQ_MIRROR_URL requires an encrypted media adapter. This service has no mirror adapter wired.");
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: cfg.logTranscripts });
+  const recordings = cfg.recording ? recordingOutbox(cfg.recording, log) : undefined;
   const telnyx = opts.telnyx ?? new TelnyxClient(cfg.telnyx.apiKey, cfg.telnyx.apiBase, opts.fetch);
   const templates = loadTemplates(templateSearchDirs(cfg.templates.dirs));
   if (!templates.has(cfg.templates.defaultId)) throw new Error(`DEFAULT_TEMPLATE ${cfg.templates.defaultId} not found`);
@@ -209,6 +211,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       `Owner's time zone: ${t.businessTimeZone}. It is ${localTime(t.businessTimeZone)} there.`,
     ];
     const vars = instructionVars({ agentName, ownerName: t.ownerName, ownerShort: t.ownerShort, maxTurnWords: t.maxTurnWords });
+    if (cfg.agent.bookingPageSpoken) vars.bookingPageSpoken = cfg.agent.bookingPageSpoken;
     let session: CallSession | undefined;
     const screening = createScreening(cfg.callerNameBlacklist);
     const { tools, completeConfirmation, preferredTool } = buildTools(
@@ -414,6 +417,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     async close() {
       for (const c of calls.values()) removeCall(c);
       wss.close();
+      await recordings?.close();
       await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
     },
   };

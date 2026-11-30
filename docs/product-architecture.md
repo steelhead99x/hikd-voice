@@ -48,7 +48,11 @@ The four numbers run to two assistants that share this core. The proposed split 
 - Assistant B, Mastra (`hikd-voice`): +1 628 Ranch Desk, +1 213 Job Assistant
 - Assistant A, Pipecat (`assistants/pipecat`): +1 661 Meeting Watch, +1 747 Night Operator
 
-Both book into the uc.hikd.ai calendar, take messages and call summaries, answer questions about KD, shield Kyle (no default transfer; take a message), and follow recruiter guardrails. They ask for the caller's name first and only then may say "Kyle" / "KD" if asked. A caller-name blacklist is loaded from `CALLER_NAME_BLACKLIST` or `CALLER_NAME_BLACKLIST_FILE` (never stored in the repo). Blacklisted callers get a generic office deflection, cannot book, and have their message flagged.
+In shared-core mode both use the same confirmation-aware Node tools for calendar bookings and callback notes. The Python frontend owns speech detection and STT, and the shared Mastra session owns policy, memory and reply audio. They ask for the caller's name first and can give the configured public-work answer afterward. A caller-name blacklist is loaded from `CALLER_NAME_BLACKLIST` or `CALLER_NAME_BLACKLIST_FILE`. Blacklisted callers get a generic office deflection, cannot book, and have their message flagged. Calendar and note writes require their respective backend. Call recording is disabled in the current live service. [Call recording email](call-recording-email.md)
+
+### UC booking
+
+The live voice service uses a booking-only service binding to the same calendar that serves [UC's public booking page](https://uc.hikd.ai/book). The versioned UC API adds an alternate deployment path using `POST /api/v1/calendar/slots` and `POST /api/v1/calendar/book`. Register the agent's public Ed25519 JWK in UC with only the `list_booking_slots` and `book_meeting` scopes. Set the two calendar URLs on the canonical UC origin and configure `CALENDAR_JWT_CLIENT_ID` and `CALENDAR_JWT_PRIVATE_JWK_FILE` on the voice host. Use MCP's `list_booking_slots` for inspecting availability. Keep confirmed writes on the voice service's existing tool path so the caller hears the readback and confirms before submission.
 
 **gaming-001** is the always-on primary GPU (Oracle Linux 10, Ryzen 9 5900XT, 2× RTX 5060 Ti 16 GB, vLLM). Models are preloaded and keep-warmed. **Alienware** is the backup. The thin VPS edge fails over or rejects cleanly if neither is warm. Both GPUs make only outbound MoQ connections.
 

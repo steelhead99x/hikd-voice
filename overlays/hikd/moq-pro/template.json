@@ -2,5 +2,6 @@
   "ownerName": "KD",
   "ownerShort": "KD",
   "businessTimeZone": "America/Los_Angeles",
+  "greeting": "Hi, this is the assistant at the Ranch Desk. May I have your name? I can help arrange a meeting, take a message, or explain how to reach the owner.",
   "voices": ["af_heart"]
 }
