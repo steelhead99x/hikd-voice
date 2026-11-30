@@ -44,6 +44,16 @@ test("loopback http only when explicitly allowed", () => {
   assert.equal(c.llm.openaiCompatible?.baseUrl, "http://127.0.0.1:8000/v1");
 });
 
+test("private calendar configuration requires authentication and rejects a partial static credential", () => {
+  const endpoints = { CALENDAR_SLOTS_URL: "https://cal.test/slots", CALENDAR_BOOK_URL: "https://cal.test/book" };
+  assert.ok(loadConfig(baseEnv(endpoints)).calendar, "public calendars remain supported");
+  assert.throws(() => loadConfig(baseEnv({ ...endpoints, CALENDAR_REQUIRE_AUTH: "true" })), /set both CALENDAR_AUTH/);
+  assert.throws(() => loadConfig(baseEnv({ ...endpoints, CALENDAR_AUTH_HEADER: "Authorization" })), /set both CALENDAR_AUTH/);
+  assert.equal(loadConfig(baseEnv({
+    ...endpoints, CALENDAR_REQUIRE_AUTH: "true", CALENDAR_AUTH_HEADER: "Authorization", CALENDAR_AUTH_VALUE: "Bearer test",
+  })).calendar?.authValue, "Bearer test");
+});
+
 test("calendar authenticates to the configured HTTPS origin with a short-lived Ed25519 JWT", async () => {
   const dir = mkdtempSync(join(tmpdir(), "hikd-calendar-jwk-"));
   const file = join(dir, "private.jwk");
@@ -53,7 +63,7 @@ test("calendar authenticates to the configured HTTPS origin with a short-lived E
     const origin = "https://calendar.example.test";
     const env = baseEnv({
       CALENDAR_SLOTS_URL: origin + "/slots", CALENDAR_BOOK_URL: origin + "/book",
-      CALENDAR_JWT_CLIENT_ID: "voice", CALENDAR_JWT_PRIVATE_JWK_FILE: file,
+      CALENDAR_REQUIRE_AUTH: "true", CALENDAR_JWT_CLIENT_ID: "voice", CALENDAR_JWT_PRIVATE_JWK_FILE: file,
     });
     const cfg = loadConfig(env);
     const calendar = new CalendarClient({ ...cfg.calendar!, fetch: async (url, init) => {

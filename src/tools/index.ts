@@ -9,7 +9,7 @@ import { consumeBookingConfirmation, setToolReply, turnNumber } from "../agent/t
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import type { Screening } from "../assistant/screening.ts";
-import { describeSlot, type CalendarClient, type Slot } from "../calendar/client.ts";
+import { CalendarRequestError, describeSlot, type CalendarClient, type Slot } from "../calendar/client.ts";
 import { areaCodeInfo, normalizeNanp } from "../lookup/area-code.ts";
 import { requestFeeder, type FeederAction } from "../lookup/feeder.ts";
 import { sendNote, type HttpSink } from "../lookup/notes.ts";
@@ -117,6 +117,16 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   let warned = false;
   const canUse = (name: ToolName) => ctx.template.tools.includes(name) && allowed.has(name);
 
+  function logCalendarFailure(operation: "slots" | "book", error: unknown, operationId?: string) {
+    const failure = error instanceof CalendarRequestError ? error : undefined;
+    ctx.log?.("calendar request failed", {
+      operation,
+      reason: failure?.reason ?? "unexpected",
+      ...(failure?.status !== undefined ? { status: failure.status } : {}),
+      ...(operationId ? { operationId } : {}),
+    });
+  }
+
   function preferredTool(transcript: string): "get_available_times" | undefined {
     if (!canUse("get_available_times") || solicitation ||
         /\b(?:no|never|don['’]t|do not|skip|already checked|changed my mind)\b/i.test(transcript)) return;
@@ -160,6 +170,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         notes: input.notes,
       }, operationId);
       if (!r.ok) {
+        if (r.error !== "unavailable") logCalendarFailure("book", new CalendarRequestError("rejected"), operationId);
         setToolReply(requestContext, r.error === "unavailable"
           ? "That time was just taken. Would you like me to check for another opening?"
           : "I couldn’t complete the booking. Would you like me to take a message?");
@@ -169,9 +180,11 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       const say = r.spoken?.trim() || describeSlot(slot, callerTz, ctx.template.businessTimeZone);
       const invite = r.emailSent ? " A calendar invite with the meeting link was emailed to you." : "";
       setToolReply(requestContext, `I've booked your meeting for ${say}.${invite}`);
-    } catch {
-      ctx.log?.("calendar submission outcome unknown", { operationId });
-      setToolReply(requestContext, "I couldn’t verify whether the booking went through. Would you like me to take a message?");
+    } catch (error) {
+      logCalendarFailure("book", error, operationId);
+      setToolReply(requestContext, error instanceof CalendarRequestError && error.reason === "auth_rejected"
+        ? "I couldn’t complete the booking. Would you like me to take a message?"
+        : "I couldn’t verify whether the booking went through. Would you like me to take a message?");
     }
   }
 
@@ -350,7 +363,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         matchedPreference: filtered.length > 0,
         times,
       };
-    } catch {
+    } catch (error) {
+      logCalendarFailure("slots", error);
       setToolReply(context, "I can’t access the calendar right now. I can take a message instead.");
       return fail("calendar_unavailable");
     }
