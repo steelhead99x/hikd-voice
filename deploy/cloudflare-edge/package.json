@@ -1,0 +1,8 @@
+{
+  "name": "hikd-voice-edge-cf",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy --containers-rollout=immediate"
+  }
+}

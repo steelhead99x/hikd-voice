@@ -1,3 +1,5 @@
+import { createPrivateKey, sign } from "node:crypto";
+
 /**
  * Calendar booking over a small JSON contract (POST, JSON in and out):
  *
@@ -36,6 +38,7 @@ export interface CalendarConfig {
   bookUrl: string;
   authHeader?: string;
   authValue?: string;
+  signedBearer?: () => string;
   timeoutMs?: number;
   fetch?: typeof fetch;
 }
@@ -46,6 +49,7 @@ export class CalendarClient {
   async #post(url: string, body: unknown, operationId?: string): Promise<unknown> {
     const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
     if (this.cfg.authHeader && this.cfg.authValue) headers[this.cfg.authHeader] = this.cfg.authValue;
+    if (this.cfg.signedBearer) headers.authorization = `Bearer ${this.cfg.signedBearer()}`;
     if (operationId) headers["idempotency-key"] = operationId;
     const res = await (this.cfg.fetch ?? fetch)(url, {
       method: "POST",
@@ -73,6 +77,19 @@ export class CalendarClient {
     if (j.ok === true) return j as BookResult;
     return { ok: false, error: typeof j.error === "string" ? j.error : "unknown" };
   }
+}
+
+export function signedCalendarBearer(privateJwk: string, clientId: string, audience: string): () => string {
+  const key = createPrivateKey({ key: JSON.parse(privateJwk), format: "jwk" });
+  if (key.asymmetricKeyType !== "ed25519") throw new Error("Expected an Ed25519 private JWK");
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const header = encode({ alg: "EdDSA", typ: "JWT", kid: clientId });
+  return () => {
+    const now = Math.floor(Date.now() / 1000);
+    const body = encode({ iss: clientId, sub: clientId, aud: audience, iat: now, exp: now + 60 });
+    const input = `${header}.${body}`;
+    return `${input}.${sign(null, Buffer.from(input), key).toString("base64url")}`;
+  };
 }
 
 /** Format a slot for the caller's zone (and the business zone if different). */

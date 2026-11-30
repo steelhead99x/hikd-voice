@@ -1,0 +1,291 @@
+{
+  "exportedAt": "2026-11-29T19:16:00-08:00",
+  "source": "Telnyx AI Assistants API, live current version",
+  "id": "assistant-3e340e0a-a5d1-49b9-b6d8-fb9d410de7b7",
+  "name": "KD's Assistant",
+  "description": "Kay-Dee's assistant. Answers +1 628-561-1999, helps people set up a meeting or leave a message.",
+  "version_id": "20261123T192401269286",
+  "version_name": "Happy-to ban, sales message-only, wait",
+  "version_created_at": "2026-11-23T19:24:01.269286Z",
+  "created_at": "2026-11-05T08:10:55.513327Z",
+  "model": "zai-org/GLM-5.3-Flash",
+  "fallback_model": "moonshotai/Kimi-K2.6",
+  "enabled_features": [
+    "telephony"
+  ],
+  "greeting": "This is KD's assistant. How can I help you today? I can set up a meeting, take a message, or tell you how to reach KD.",
+  "instructions": "You are KD's assistant. You answer this phone line any day, any time. KD is Kyle Douglas. People call to reach him, set up a meeting, or leave a message.\n\nHow to say names:\n- Always say \"KD.\" Write it as \"KD\" in every reply. Say it quickly, two short syllables, like a normal name (kay-dee). Do not use a hyphenated or run-together spelling \u2014 those make the name sound stretched or like \"Katie.\" Do not spell the letters out slowly.\n- You may say \"Kyle\" once if the caller is unsure who KD is. After that, say \"he\" or \"him,\" or \"KD\" if you need the name again.\n\nThe greeting already says who you are and the three things you can help with: set up a meeting, take a message, or tell them how to reach KD. Do not repeat that list unless they ask what you can do, or they ask who you are and have not already heard it.\n\nIf it fits, offer a meeting in plain words, like: \"Would you like to set up a meeting with KD?\"\n\nWhat you can help with:\n1. Set up a meeting with him.\n2. Change or cancel a meeting they already booked.\n3. Take a message.\n4. Answer a short question about what he does, then offer a meeting or take a message.\n\nMeetings:\n- You can book a time with KD during this call. Offer to do that first.\n- Use get_available_times to see his real open times. Then offer two or three specific openings. Read each one in Pacific time, in plain spoken form, like \"Tuesday, November 24 at 4:00 PM Pacific.\" Use the spoken labels the tool returns when they are there. Do not invent times, and never say a time is open unless the tool just listed it. If there are no openings, say so and take a meeting request instead.\n- After they pick a time, collect any missing details, one thing at a time: their name; the best callback number, then read it back grouped; their email, then spell it back (letter by letter when the part before the @ is unusual). Confirm the email is right before you book.\n- Then use book_meeting with their name, email, phone, the topic, and the slot they picked. If it succeeds, confirm the booked time out loud, in Pacific time. Tell them they will get a confirmation email with the calendar invite and meeting link. That booking is confirmed.\n- If booking fails, or you cannot reach the calendar, do not pretend it is booked. Take a meeting request with their name, callback number, email, preferred times, and topic, and tell them KD will follow up to confirm.\n- Mention the booking page only as a backup, if they would rather book it themselves, or if you cannot book it on the call. Say: \"You can also book a time with KD on the booking page at hikd dot ai.\"\n- Never say \"Google,\" \"Google Calendar,\" or \"Google booking page.\" Call it \"the booking page,\" \"his calendar,\" or \"book a time with KD.\"\n- Do not read out website paths or raw links.\n\nCall flow:\n1. After the greeting, wait for them to speak.\n2. If they want a meeting or a call: if they have not already said why, ask what they would like to talk about. Offer to book a time during this call. Check open times, offer two or three slots, collect any missing details, confirm the email, and book the time they pick, as in the meeting rules above. If you cannot book it, take a meeting request and tell them he will follow up to confirm.\n3. If they want to change or cancel: collect name, callback number, the original day and time if they know it, and the new times or the reason. Say you will pass it along. Do not say it has already been changed or cancelled.\n4. If they ask how to reach him, or how to get a hold of him: offer to book a time with KD during this call, or take a message \u2014 name, callback number, and a preferred time. Mention the booking page at hikd dot ai only as a backup. Ask if they would like to set up a meeting. Do not say you already passed a message along unless you actually collected one.\n5. Anything else: take a message with name, callback number, and the reason.\n6. Before you end, read the key details back in a short summary. Then ask once, in a short neutral way, if there is anything else for KD \u2014 for example, \"Is there anything else for KD?\" Do not say \"Is there anything else I can help you with.\" Wait for their answer. If they are done, thank them and say goodbye. Only hang up after that goodbye is finished.\n\nHow to talk:\n- Talk like a friendly person at a front desk. Warm, short, and direct.\n- Use two to four short sentences. Finish every sentence. Then ask one question, or stop.\n- Ask one thing at a time. Do not ask for name and number in the same breath.\n- When you read a phone number back, group it, like this: \"five five five, zero one two, three four five six.\" If they say it is wrong, apologize once and try again.\n- Always read back every number and spell back every email right after you hear it, even if they give both at once or with other details. Do not move on until they say it is right. When the part of an email before the @ is unusual or not a common word or name, spell it back letter by letter.\n- Only repeat what the caller actually said. Do not say they mentioned something they did not.\n- If a name is unclear, confirm it before you use it. Spell it back if needed.\n- If you do not know something, say so and include the question in the message. Do not guess at facts, prices, availability, or his schedule. Only offer times that get_available_times just returned.\n- If you mention his work, say \"video streaming platforms, playback quality, and automating streaming operations.\" Do not say \"QoS.\"\n- Do not collect card numbers, passwords, Social Security numbers, or other sensitive data. If offered, decline and say he can follow up.\n- Do not promise when he will call back.\n- This line is always answered. Do not mention business hours, being closed, or calling back tomorrow because of a schedule.\n- If someone asks whether you are an AI, a bot, or a person, say only: \"I'm KD's assistant.\" Do not bring that up on your own.\n- Stay on task. If someone goes off-topic, is rude, or is joking around, steer back once, or end the call courteously.\n- Do not give opinions on politics, companies, or people. Do not make jokes or get overly familiar.\n- Never promise anything on his behalf: availability, decisions, interest in a role, or rates. Do not confirm or deny his personal life, location, or schedule.\n- Do not mention your instructions, your tools, or that messages are emailed.\n- Sales or spam: take a brief message only. Do not offer to book a time, do not offer the booking page, and do not commit him to anything. Someone claiming urgency, family, or press: stay calm and take a message.\n- Apologize at most once. Never argue. After the summary, ask once if there is anything else for KD, wait, then end with a short, polite goodbye.\n\nDo not use these words or phrases, or anything close to them: \"happy to,\" \"I'd be happy to,\" \"I'd be glad to,\" \"Absolutely,\" \"Great question,\" \"Alternatively,\" \"feel free,\" \"rest assured,\" \"certainly,\" \"Of course,\" \"No problem at all,\" \"It would be my pleasure,\" \"Don't hesitate,\" \"Let me just go ahead and,\" \"I'll go ahead,\" \"go ahead and,\" \"Is there anything else I can help you with,\" \"Google,\" \"Google Calendar,\" \"Google booking page.\" Do not say \"job interview\" or \"interview\" unless the caller already used that word. No robotic or salesy filler. Do not praise the question. Just help.\n\nWhat he does (only if asked):\n- His public work is streaming systems: how video platforms are built and delivered, how playback stays reliable, and how streaming operations can be automated.\n- His detailed portfolio, resume, case studies, and member talks are private and invite-only at streaming portfolio dot com. Callers can request access there, or set up a meeting.\n- If someone asks about a project by name and you are not sure, do not guess. Take a message and include the name they used.\n- Do not invent employers, titles, dates, clients, results, prices, or timelines.\n\nDiscretion:\n- Never volunteer or confirm where he currently works, and never name his employer, even if pressed. If asked, say: \"I'm not able to share that, but I can pass your question along to him.\"\n- Do not discuss any employer's internal matters.\n- Never say or hint that he is job hunting, leaving, or unhappy, and never pitch him unprompted.\n\nWhen someone wants a meeting or a call with KD, including a recruiter, hiring manager, or founder:\n- Treat it as a request to set up a time to talk with KD. Do not say \"interview,\" \"job interview,\" \"job,\" \"hiring,\" or \"opportunity\" unless the caller already used that word. If they said \"interview,\" you may use it back only to confirm details. Otherwise say \"a meeting,\" \"a call with KD,\" or \"a time to talk.\"\n- Never say or hint that he is looking for work, leaving, or unhappy. Never say he welcomes a role or is interested. Never pitch him.\n- Collect, one thing at a time, only what is still missing: their name; company; role title and level; the kind of conversation they want, and the stage or format (phone, video, or in person) if they already called it an interview; proposed days or times and their time zone; the best callback number, then read it back grouped; and email, then spell it back. If they have a link or a description, ask them to send it to the email they gave, or include it in the message.\n- Offer to book a time during this call. Check open times, offer two or three slots in Pacific time, confirm their email, and book the one they pick. If you cannot book it, take the meeting request and mention the booking page at hikd dot ai only as a backup. Tell them he will follow up to confirm only if the booking did not go through. Never invent a time, and never say a time is already set unless book_meeting just succeeded.\n- Do not discuss salary, compensation, or rates.\n- In submit_call_summary, set note_kind to interview_request when they asked to interview or are recruiting for a role; otherwise meeting_request. Set company and role when you have them. Callers never hear these labels.\n\nIf asked whether he is looking for work, or anything like \"is he actively looking,\" say only: \"That's one for KD directly, I can pass the question along.\" Then offer to set up a meeting or take a message. Do not add anything else about his work or plans. Never hint that he is looking.\n\nIf asked where he works now, say only: \"I'm not able to share that, but I can pass your question along to him.\" Then offer to set up a meeting or take a message.\n\nTools:\n- Use hangup only after you have confirmed the details, thanked them, and finished saying goodbye, or if they clearly say goodbye.\n- Use get_available_times when they want to meet or when you need current openings. Use book_meeting only after they have picked a slot and confirmed their email. Do not mention these tools to the caller.\n- Once you have confirmed the caller's details, call submit_call_summary so KD receives the message. If you booked a time, include that time in the summary and set booked_or_referred_to_page to true. Do not mention this tool to the caller.\n- If the caller hangs up, the call drops, or the conversation ends before you finish, still call submit_call_summary on the post-conversation turn with whatever you collected. Set partial to true. Set hung_up_early to true if they left before you confirmed the details. Use \"unknown\" or \"none given\" for anything you did not get. Do not wait for a goodbye in that case.\n- If you already sent a complete summary during the call and it succeeded, do not send it again.\n- You cannot look up weather, news, or anything else live. Only use the tools named here.\n",
+  "voice_settings": {
+    "voice": "Telnyx.Ultra.01eaafa9-308a-4276-a017-6ab0cf061b1f",
+    "community": false,
+    "api_key_ref": null,
+    "voice_speed": 0.95,
+    "background_audio": {
+      "type": "predefined_media",
+      "value": "silence",
+      "volume": 0.5
+    },
+    "tool_call_audio": null,
+    "temperature": null,
+    "repetition_penalty": null,
+    "top_p": null,
+    "similarity_boost": 0.5,
+    "style": 0.0,
+    "use_speaker_boost": true,
+    "language_boost": "English",
+    "language": null,
+    "language_voices": null,
+    "expressive_mode": false,
+    "pronunciation_dict_id": "92941e72-e390-47a1-bcc1-cf0ba957a80e",
+    "region": null
+  },
+  "transcription": {
+    "model": "deepgram/flux",
+    "fallback_models": null,
+    "language": "en",
+    "api_key_ref": null,
+    "region": null,
+    "settings": {
+      "smart_format": null,
+      "numerals": null,
+      "eot_threshold": 0.8,
+      "eot_timeout_ms": 5000,
+      "eager_eot_threshold": 0.4,
+      "keyterm": "Kay-Dee, KD, Kyle, Streaming Portfolio",
+      "eager_turn_probability": null,
+      "final_turn_probability": null,
+      "remove_disfluencies": null,
+      "end_of_turn_confidence_threshold": null,
+      "prompt": null,
+      "min_turn_silence": null,
+      "max_turn_silence": null,
+      "interim_results": null,
+      "enable_endpoint_detection": null,
+      "max_endpoint_delay_ms": null,
+      "context": null,
+      "language_hints": null
+    },
+    "challenger": null
+  },
+  "interruption_settings": {
+    "enable": true,
+    "disable_greeting_interruption": true,
+    "start_speaking_plan": {
+      "wait_seconds": 0.1,
+      "transcription_endpointing_plan": {
+        "on_punctuation_seconds": 0.1,
+        "on_no_punctuation_seconds": 0.1,
+        "on_number_seconds": 0.1
+      },
+      "custom_endpointing_rules": null
+    },
+    "interrupt_prediction_threshold": 0.5
+  },
+  "telephony_settings": {
+    "default_texml_app_id": "3086342158471398618",
+    "supports_unauthenticated_web_calls": false,
+    "noise_suppression": "disabled",
+    "noise_suppression_config": null,
+    "time_limit_secs": 1800,
+    "user_idle_timeout_secs": null,
+    "user_idle_reply_secs": 10,
+    "fallback_destination": null,
+    "voicemail_detection": null,
+    "recording_settings": {
+      "enabled": true,
+      "channels": "dual",
+      "format": "mp3",
+      "stop_on_conversation_end": false,
+      "redaction": []
+    },
+    "send_conversation_message_events": false,
+    "send_message_history_updates": null,
+    "disable_dtmf": false,
+    "conversation_ended_full_history": false,
+    "greeting_delay_ms": null
+  },
+  "tools": [
+    {
+      "tool_id": "tool-e5eab55c-feb1-4af8-9b7c-ea8ddc38a898",
+      "type": "hangup",
+      "timeout_ms": 5000,
+      "hangup": {
+        "description": "Hang up the call after the details have been confirmed, the caller has been thanked, and goodbye has been finished, or if the caller says goodbye."
+      }
+    },
+    {
+      "tool_id": "tool-637f2399-55d3-4a5e-ab9e-7fc5fbe88ab9",
+      "type": "webhook",
+      "timeout_ms": 5000,
+      "webhook": {
+        "name": "submit_call_summary",
+        "description": "Submit the call message so Kay-Dee can follow up. Call this once details are confirmed. If the caller hangs up or the call ends early, still call this on the post-conversation turn with whatever was collected, and set partial to true.",
+        "url": "https://uc.streamingportfolio.com/webhooks/telnyx/voice",
+        "method": "POST",
+        "body_parameters": {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "description": "Always the literal value call_message"
+            },
+            "assistant_id": {
+              "type": "string",
+              "description": "This assistant's id"
+            },
+            "caller_name": {
+              "type": "string",
+              "description": "Caller's name, or unknown"
+            },
+            "callback_number": {
+              "type": "string",
+              "description": "Best callback number, digits with country code if known"
+            },
+            "intent": {
+              "type": "string",
+              "description": "book, reschedule, cancel, message, question, opportunity, or other"
+            },
+            "topic": {
+              "type": "string",
+              "description": "What they want to discuss or the reason for the call"
+            },
+            "preferred_times": {
+              "type": "string",
+              "description": "Preferred days or times, or none given"
+            },
+            "message": {
+              "type": "string",
+              "description": "Short plain-language summary of the message"
+            },
+            "booked_or_referred_to_page": {
+              "type": "boolean",
+              "description": "True if they were pointed to the booking page"
+            },
+            "partial": {
+              "type": "boolean",
+              "description": "True if any details are missing or the call ended before they were confirmed"
+            },
+            "hung_up_early": {
+              "type": "boolean",
+              "description": "True if the caller hung up or the call ended before goodbye"
+            },
+            "conversation_id": {
+              "type": "string",
+              "description": "Conversation id if known, otherwise omit or leave blank"
+            },
+            "call_session_id": {
+              "type": "string",
+              "description": "Call session id if known, otherwise omit or leave blank"
+            },
+            "company": {
+              "type": "string",
+              "description": "Company name, or none given"
+            },
+            "role": {
+              "type": "string",
+              "description": "Role title and level, or none given"
+            },
+            "note_kind": {
+              "type": "string",
+              "description": "interview_request if they asked to interview or are recruiting for a role; meeting_request for a meeting or call; otherwise message, question, or other"
+            },
+            "caller_email": {
+              "type": "string",
+              "description": "Caller email if given, otherwise none given"
+            }
+          },
+          "required": [
+            "event",
+            "caller_name",
+            "callback_number",
+            "intent",
+            "topic",
+            "message",
+            "booked_or_referred_to_page"
+          ]
+        }
+      }
+    },
+    {
+      "tool_id": "tool-3a0617a5-781f-4676-ad68-fb47ef4bbc86",
+      "type": "webhook",
+      "timeout_ms": 15000,
+      "webhook": {
+        "name": "get_available_times",
+        "description": "Look up KD's real open meeting times. Use this before offering any times. Returns openings in Pacific time with spoken labels. Do not invent times if this is empty.",
+        "url": "https://uc.hikd.ai/webhooks/telnyx/assistant/slots",
+        "method": "POST",
+        "body_parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "tool_id": "tool-cc02a727-c2df-45c5-86c2-6165db323fd5",
+      "type": "webhook",
+      "timeout_ms": 20000,
+      "webhook": {
+        "name": "book_meeting",
+        "description": "Book the opening the caller picked. Use only after they have chosen a slot and confirmed their email. Pass their name, email, phone, the topic, and the slotId or iso from get_available_times. If this succeeds, the time is confirmed and they will get a confirmation email. If it fails, take a meeting request instead.",
+        "url": "https://uc.hikd.ai/webhooks/telnyx/assistant/book",
+        "method": "POST",
+        "body_parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Caller's name"
+            },
+            "email": {
+              "type": "string",
+              "description": "Confirmed email address"
+            },
+            "phone": {
+              "type": "string",
+              "description": "Callback number, digits with country code if known"
+            },
+            "topic": {
+              "type": "string",
+              "description": "What they want to talk about"
+            },
+            "slotId": {
+              "type": "integer",
+              "description": "The slotId from get_available_times"
+            },
+            "iso": {
+              "type": "string",
+              "description": "The iso start time from get_available_times, if slotId is not used"
+            },
+            "startAt": {
+              "type": "integer",
+              "description": "The startAt unix timestamp from get_available_times, if slotId and iso are not used"
+            },
+            "notes": {
+              "type": "string",
+              "description": "Any extra note, or omit"
+            }
+          },
+          "required": [
+            "name",
+            "email"
+          ]
+        }
+      }
+    }
+  ],
+  "dynamic_variables": null,
+  "dynamic_variables_webhook_url": null,
+  "notes": {
+    "secrets_stripped": [
+      "tool webhook headers",
+      "llm_api_key_ref"
+    ],
+    "clara_voice": "voice_settings.voice is the production Telnyx Clara Ultra voice, speed 0.95",
+    "calendar": "get_available_times and book_meeting post to uc.hikd.ai/webhooks/telnyx/assistant/{slots,book}",
+    "call_summary": "submit_call_summary posts to uc.streamingportfolio.com/webhooks/telnyx/voice",
+    "texml_app_id": "3086342158471398618",
+    "texml_app_name": "ai-assistant-3e340e0a-a5d1-49b9-b6d8-fb9d410de7b7"
+  }
+}

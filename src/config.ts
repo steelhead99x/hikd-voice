@@ -1,3 +1,19 @@
+import { readFileSync } from "node:fs";
+import { loadNameBlacklist } from "./assistant/screening.ts";
+import { signedCalendarBearer, type CalendarConfig } from "./calendar/client.ts";
+import { parseNumberBindings } from "./templates/index.ts";
+import { DEFAULT_MOQ_PROJECT, DEFAULT_MOQ_RELAY_URL, relayJwtFromEnv } from "./transport/moq-relay.ts";
+import type { RecordingConfig } from "./voice/recording.ts";
+
+function secretFromEnv(env: Env, inlineKey: string, fileKey: string): string | undefined {
+  const inline = env[inlineKey]?.trim();
+  if (inline) return inline;
+  const file = env[fileKey]?.trim();
+  if (!file) return undefined;
+  const text = readFileSync(file, "utf8").trim();
+  return text || undefined;
+}
+
 /**
  * Configuration, from environment variables only. See .env.example for every key.
  * Nothing here has a real default for a secret, a phone number or a hostname.
@@ -16,6 +32,7 @@ export interface EndpointConfig {
 }
 
 export interface Config {
+  recording?: RecordingConfig;
   port: number;
   host: string;
   /** Public wss:// URL Telnyx connects to for media (this server, or a proxy in front of it). */
@@ -44,13 +61,15 @@ export interface Config {
   llm: {
     provider: LlmProvider;
     openaiCompatible?: EndpointConfig;
-    reasoningEffort?: "low" | "medium" | "high";
+    reasoningEffort?: "none" | "low" | "medium" | "high";
     xai?: { apiKey: string; model: string; reasoningEffort: "low" | "medium" | "high" | "xhigh" };
   };
   agent: {
     name: string;
     instructions?: string;
     greeting?: string;
+    publicWork?: string;
+    bookingPageSpoken?: string;
   };
   turn: {
     vadMarginDb: number;
@@ -61,11 +80,21 @@ export interface Config {
     maxUtteranceMs: number;
   };
   moqMirror?: { url: string; token?: string; prefix: string };
+  /** When set, POST /moq/offer is enabled and must send this as x-moq-offer-secret. */
+  moqOfferSecret?: string;
+  /** Outbound moq.pro / moq-relay URL. The process dials out; no inbound tunnel is required. */
+  moqRelay?: { url: string; jwt?: string; project?: string };
+  /** Root secret for rind track encryption. Never send this to moq.pro or commit it. */
+  e2eeRootSecret?: string;
+  /** Comma-separated caller-name blacklist (also CALLER_NAME_BLACKLIST_FILE). Not stored in the repo. */
+  callerNameBlacklist: string[];
+  frameworks?: { numberBindingsRaw?: string; pipecatAgent?: { url: string; token: string; model: string } };
+  gpu?: { id?: "gaming-001" | "alienware"; framework?: "mastra" | "pipecat"; keepWarmMs: number; pipecatSharedCore?: boolean };
   templates: { dirs: string[]; numberBindings: Map<string, string>; defaultId: string };
   /** Global tool allowlist, intersected with each template's tool list. */
   allowedTools: Set<string>;
   memory: { dbUrl: string; dbAuthToken?: string; hashSecret: string; embedder?: EndpointConfig; observerModel?: EndpointConfig };
-  calendar?: { slotsUrl: string; bookUrl: string; authHeader?: string; authValue?: string };
+  calendar?: CalendarConfig;
   numberLookup: { enabled: boolean; ttlHours: number };
   feeder?: { url: string; targets: Set<string>; allowedCallers: Set<string>; authHeader?: string; authValue?: string };
   notes?: { url: string; authHeader?: string; authValue?: string };
@@ -73,6 +102,7 @@ export interface Config {
   logLevel: "debug" | "info" | "warn" | "error";
   logTranscripts: boolean;
 }
+
 
 export class ConfigError extends Error {}
 
@@ -131,7 +161,35 @@ function endpoint(env: Env, prefix: string, allowLoopback: boolean, modelDefault
   };
 }
 
+function calendarConfig(env: Env, allowLoopback: boolean): CalendarConfig | undefined {
+  const client = env.CALENDAR_JWT_CLIENT_ID?.trim();
+  const file = env.CALENDAR_JWT_PRIVATE_JWK_FILE?.trim();
+  const signed = Boolean(client || file);
+  if (!env.CALENDAR_SLOTS_URL && !env.CALENDAR_BOOK_URL && !signed) return undefined;
+  const slotsUrl = assertSecureUrl(req(env, "CALENDAR_SLOTS_URL"), "CALENDAR_SLOTS_URL", allowLoopback);
+  const bookUrl = assertSecureUrl(req(env, "CALENDAR_BOOK_URL"), "CALENDAR_BOOK_URL", allowLoopback);
+  if (!signed) {
+    return { slotsUrl, bookUrl, authHeader: env.CALENDAR_AUTH_HEADER || undefined, authValue: env.CALENDAR_AUTH_VALUE || undefined };
+  }
+  if (!client || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(client) || !file) {
+    throw new ConfigError("set a valid CALENDAR_JWT_CLIENT_ID and CALENDAR_JWT_PRIVATE_JWK_FILE");
+  }
+  if (env.CALENDAR_AUTH_HEADER || env.CALENDAR_AUTH_VALUE) {
+    throw new ConfigError("choose either signed calendar JWT or static calendar authentication");
+  }
+  const audience = new URL(slotsUrl).origin;
+  if (!audience.startsWith("https://") || audience !== new URL(bookUrl).origin) {
+    throw new ConfigError("calendar JWT endpoints must share an HTTPS origin");
+  }
+  try {
+    return { slotsUrl, bookUrl, signedBearer: signedCalendarBearer(readFileSync(file, "utf8"), client, audience) };
+  } catch {
+    throw new ConfigError("CALENDAR_JWT_PRIVATE_JWK_FILE must contain a readable Ed25519 private JWK");
+  }
+}
+
 export function loadConfig(env: Env = process.env): Config {
+  const gpuOutbound = env.GPU_ID === "gaming-001" || env.GPU_ID === "alienware";
   const allowLoopback = bool(env, "ALLOW_INSECURE_LOOPBACK", false);
   const encoding = (env.TELNYX_STREAM_CODEC ?? "PCMU").toUpperCase() as TelephonyEncoding;
   if (!["PCMU", "PCMA", "L16"].includes(encoding)) throw new ConfigError("TELNYX_STREAM_CODEC must be PCMU, PCMA or L16");
@@ -139,12 +197,14 @@ export function loadConfig(env: Env = process.env): Config {
   const provider = (env.LLM_PROVIDER ?? "openai-compatible") as LlmProvider;
   if (provider !== "openai-compatible" && provider !== "xai") throw new ConfigError("LLM_PROVIDER must be openai-compatible or xai");
   const localEffort = env.LLM_REASONING_EFFORT?.trim() || undefined;
-  if (localEffort !== undefined && localEffort !== "low" && localEffort !== "medium" && localEffort !== "high") {
-    throw new ConfigError("LLM_REASONING_EFFORT must be low, medium or high");
+  if (localEffort !== undefined && localEffort !== "none" && localEffort !== "low" && localEffort !== "medium" && localEffort !== "high") {
+    throw new ConfigError("LLM_REASONING_EFFORT must be none, low, medium or high");
   }
   const effort = (env.XAI_REASONING_EFFORT ?? "xhigh") as "low" | "medium" | "high" | "xhigh";
   if (!["low", "medium", "high", "xhigh"].includes(effort)) throw new ConfigError("XAI_REASONING_EFFORT must be low, medium, high or xhigh");
-  const secret = req(env, "STREAM_TOKEN_SECRET");
+  const secret = gpuOutbound
+    ? (env.STREAM_TOKEN_SECRET?.trim() || "gpu-outbound-unused-stream-token-32ch")
+    : req(env, "STREAM_TOKEN_SECRET");
   if (secret.length < 32) throw new ConfigError("STREAM_TOKEN_SECRET must be at least 32 characters");
   const allowed = (env.ALLOWED_NUMBERS ?? "")
     .split(",")
@@ -166,13 +226,36 @@ export function loadConfig(env: Env = process.env): Config {
   if (feederUrl && (!feederTargets.length || feederTargets.some((target) => !/^[a-z0-9][a-z0-9_-]{0,49}$/.test(target)))) {
     throw new ConfigError("FEEDER_URL requires FEEDER_TARGETS with valid target IDs");
   }
+  const recordingGateway = env.RECORDING_MAILER_URL?.trim();
+  const recording = env.RECORDING_SPOOL_DIR?.trim() ? {
+    spoolDir: req(env, "RECORDING_SPOOL_DIR"),
+    accountId: recordingGateway ? undefined : req(env, "RECORDING_CF_ACCOUNT_ID"),
+    gatewayUrl: recordingGateway ? assertSecureUrl(recordingGateway, "RECORDING_MAILER_URL", allowLoopback) : undefined,
+    token: recordingGateway ? secretFromEnv(env, "RECORDING_MAILER_TOKEN", "RECORDING_MAILER_TOKEN_FILE") :
+      secretFromEnv(env, "RECORDING_CF_API_TOKEN", "RECORDING_CF_API_TOKEN_FILE"),
+    from: req(env, "RECORDING_EMAIL_FROM"),
+    to: req(env, "RECORDING_EMAIL_TO"),
+    ffmpeg: env.RECORDING_FFMPEG_PATH?.trim() || undefined,
+  } : undefined;
+  if (recording && (!recording.token || (!recording.gatewayUrl && !/^[a-f0-9]{32}$/i.test(recording.accountId ?? "")) ||
+      ![recording.from, recording.to].every((email) => /^[^\s<>@,]+@[^\s<>@,]+\.[^\s<>@,]+$/.test(email)))) {
+    throw new ConfigError("Recording delivery requires valid sender, recipient, Cloudflare account and sending token");
+  }
+  if (recording && num(env, "MAX_CALL_SECONDS", 600) > 900) {
+    throw new ConfigError("MAX_CALL_SECONDS must be at most 900 for recording attachments");
+  }
   return {
+    ...(recording?.token ? { recording: { ...recording, token: recording.token } } : {}),
     port: num(env, "PORT", 8787),
     host: env.HOST ?? "0.0.0.0",
-    publicMediaUrl: assertSecureUrl(req(env, "PUBLIC_MEDIA_URL"), "PUBLIC_MEDIA_URL", allowLoopback, ["wss:"]),
+    publicMediaUrl: gpuOutbound
+      ? (env.PUBLIC_MEDIA_URL?.trim()
+        ? assertSecureUrl(env.PUBLIC_MEDIA_URL, "PUBLIC_MEDIA_URL", allowLoopback, ["wss:"])
+        : "wss://127.0.0.1/gpu-outbound-unused")
+      : assertSecureUrl(req(env, "PUBLIC_MEDIA_URL"), "PUBLIC_MEDIA_URL", allowLoopback, ["wss:"]),
     telnyx: {
-      apiKey: req(env, "TELNYX_API_KEY"),
-      publicKey: req(env, "TELNYX_PUBLIC_KEY"),
+      apiKey: gpuOutbound ? (env.TELNYX_API_KEY?.trim() || "gpu-outbound-unused") : req(env, "TELNYX_API_KEY"),
+      publicKey: gpuOutbound ? (env.TELNYX_PUBLIC_KEY?.trim() || "gpu-outbound-unused") : req(env, "TELNYX_PUBLIC_KEY"),
       apiBase: assertSecureUrl(env.TELNYX_API_BASE ?? "https://api.telnyx.com/v2", "TELNYX_API_BASE", allowLoopback),
       encoding,
       sampleRate,
@@ -209,6 +292,8 @@ export function loadConfig(env: Env = process.env): Config {
       name: env.AGENT_NAME ?? "Phone assistant",
       instructions: env.AGENT_INSTRUCTIONS || undefined,
       greeting: env.AGENT_GREETING || undefined,
+      publicWork: env.AGENT_PUBLIC_WORK?.trim() || undefined,
+      bookingPageSpoken: env.BOOKING_PAGE_SPOKEN?.trim() || undefined,
     },
     turn: {
       vadMarginDb: num(env, "VAD_MARGIN_DB", 9),
@@ -225,13 +310,43 @@ export function loadConfig(env: Env = process.env): Config {
           prefix: env.MOQ_MIRROR_PREFIX ?? "phone",
         }
       : undefined,
+    moqOfferSecret: env.MOQ_OFFER_SECRET?.trim() || undefined,
+    moqRelay: (() => {
+      const jwt = relayJwtFromEnv(env);
+      const project = env.MOQ_PRO_PROJECT?.trim() || DEFAULT_MOQ_PROJECT;
+      const url = env.MOQ_RELAY_URL?.trim() || (jwt ? `https://cdn.moq.pro/${project}` : DEFAULT_MOQ_RELAY_URL);
+      return { url, jwt, project };
+    })(),
+    e2eeRootSecret: secretFromEnv(env, "E2EE_ROOT_SECRET", "E2EE_ROOT_SECRET_FILE"),
+    callerNameBlacklist: loadNameBlacklist(env, env.CALLER_NAME_BLACKLIST_FILE
+      ? (path) => readFileSync(path, "utf8")
+      : undefined),
+    frameworks: {
+      numberBindingsRaw: env.NUMBER_FRAMEWORKS?.trim() || undefined,
+      pipecatAgent: env.PIPECAT_AGENT_URL ? (() => {
+        const url = new URL(env.PIPECAT_AGENT_URL);
+        if (url.protocol !== "ws:" || !LOOPBACK.has(url.hostname) || url.username || url.password || url.search || url.hash) {
+          throw new ConfigError("PIPECAT_AGENT_URL must be a loopback WebSocket URL");
+        }
+        const token = secretFromEnv(env, "PIPECAT_AGENT_TOKEN", "PIPECAT_AGENT_TOKEN_FILE");
+        if (!token || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new ConfigError("PIPECAT_AGENT_TOKEN must be a strong base64url credential");
+        if (provider !== "openai-compatible") throw new ConfigError("Paired Pipecat requires an OpenAI-compatible model");
+        return { url: url.toString(), token, model: req(env, "LLM_MODEL") };
+      })() : undefined,
+    },
+    gpu: {
+      id: env.GPU_ID === "alienware" || env.GPU_ID === "gaming-001" ? env.GPU_ID : undefined,
+      framework: env.GPU_FRAMEWORK === "pipecat" || env.GPU_FRAMEWORK === "mastra" ? env.GPU_FRAMEWORK : undefined,
+      keepWarmMs: num(env, "KEEP_WARM_MS", 30_000),
+      pipecatSharedCore: bool(env, "PIPECAT_SHARED_CORE", false),
+    },
     templates: {
       dirs: (env.TEMPLATE_DIRS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-      numberBindings: parseBindings(env.NUMBER_TEMPLATES),
+      numberBindings: parseNumberBindings(env.NUMBER_TEMPLATES),
       defaultId: env.DEFAULT_TEMPLATE ?? "job-assistant",
     },
     allowedTools: new Set(
-      (env.ALLOWED_TOOLS ?? "get_available_times,book_meeting,take_message,feed_once,feed_every,feed_cancel,watch_yard,area_code_info,caller_lookup,caller_profile,end_call")
+      (env.ALLOWED_TOOLS ?? "get_available_times,book_meeting,take_message,area_code_info,caller_lookup,caller_profile,end_call,feed_once,feed_every,feed_cancel,watch_yard")
         .split(",").map((s) => s.trim()).filter(Boolean),
     ),
     memory: {
@@ -245,14 +360,7 @@ export function loadConfig(env: Env = process.env): Config {
       embedder: env.EMBED_BASE_URL ? endpoint(env, "EMBED", allowLoopback) : undefined,
       observerModel: env.OBSERVER_BASE_URL ? endpoint(env, "OBSERVER", allowLoopback) : undefined,
     },
-    calendar: env.CALENDAR_SLOTS_URL
-      ? {
-          slotsUrl: assertSecureUrl(env.CALENDAR_SLOTS_URL, "CALENDAR_SLOTS_URL", allowLoopback),
-          bookUrl: assertSecureUrl(req(env, "CALENDAR_BOOK_URL"), "CALENDAR_BOOK_URL", allowLoopback),
-          authHeader: env.CALENDAR_AUTH_HEADER || undefined,
-          authValue: env.CALENDAR_AUTH_VALUE || undefined,
-        }
-      : undefined,
+    calendar: calendarConfig(env, allowLoopback),
     numberLookup: { enabled: bool(env, "CALLER_LOOKUP_ENABLED", false), ttlHours: num(env, "CALLER_LOOKUP_TTL_HOURS", 168) },
     feeder: feederUrl ? {
       url: assertSecureUrl(feederUrl, "FEEDER_URL", allowLoopback),
@@ -272,14 +380,3 @@ export function loadConfig(env: Env = process.env): Config {
   };
 }
 
-function parseBindings(raw: string | undefined): Map<string, string> {
-  const m = new Map<string, string>();
-  for (const pair of (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
-    const [num, id] = pair.split("=").map((s) => s.trim());
-    if (!num || !id || !/^\+\d{6,15}$/.test(num) || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) {
-      throw new ConfigError("NUMBER_TEMPLATES must look like +15551230000=template-id");
-    }
-    m.set(num, id);
-  }
-  return m;
-}

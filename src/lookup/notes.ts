@@ -29,6 +29,9 @@ export interface CallbackNote {
   template: string;
   callerId?: string;
   at: string;
+  /** True when the caller's name matched the configured blacklist. Never include the list itself. */
+  flagged?: boolean;
+  flagReason?: "name_blacklist";
 }
 
 export type NoteSubmission = "accepted" | "rejected" | "unknown";

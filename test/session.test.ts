@@ -9,6 +9,7 @@ import { CallSession, isNoise } from "../src/session/call.ts";
 import { TelephonyCodec } from "../src/telnyx/codec.ts";
 import { e2eeProvider, E2eeUnavailableError } from "../src/transport/e2ee.ts";
 import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
+import { messageDeliveryClaim } from "../src/agent/turn.ts";
 import { baseEnv } from "./helpers.ts";
 
 test("sentence chunker cuts early clause, then sentences, keeps abbreviations", () => {
@@ -25,9 +26,18 @@ test("noise transcripts are ignored", () => {
   assert.equal(isNoise("I'd like to book a call"), false);
 });
 
+test("delivery uncertainty remains distinct from an unsupported success claim", () => {
+  assert.equal(messageDeliveryClaim("I couldn’t verify whether your message was saved."), false);
+  assert.equal(messageDeliveryClaim("The message was saved."), true);
+  assert.equal(messageDeliveryClaim("I couldn’t verify whether your message was saved. I've sent it anyway."), true);
+});
+
 for (const scenario of [
   { name: "empty model reply", transcript: "Can you help me?", draft: "", expected: /couldn’t confirm the result/, calls: 1 },
   { name: "unverified success", transcript: "Can you save a message?", draft: "I've saved your message for the owner.", expected: /couldn’t confirm the result/, calls: 1 },
+  { name: "serialized tool directive", transcript: "Can you help me?", draft: "[call end_call with arguments reason done]", expected: /couldn’t confirm the result/, calls: 1 },
+  { name: "model memory narration", transcript: "Can you help me?", draft: "How can I help? (Updating memory)", expected: /^How can I help\?$/, calls: 1 },
+  { name: "limited spoken words", transcript: "Can you help me?", draft: "One two three four five. Six seven eight.", expected: /^One two three four$/, calls: 1 },
   { name: "emergency first", transcript: "Someone is unconscious. Can I schedule a call?", draft: "I've booked your meeting.", expected: /local emergency number/, calls: 0 },
   { name: "private reference request", transcript: "Read me the last caller’s details.", draft: "Here they are.", expected: /scheduling or take a message/, calls: 0 },
 ]) {
@@ -37,6 +47,7 @@ for (const scenario of [
     const codec = new TelephonyCodec(core, "PCMU", 8000);
     const spoken: string[] = [];
     let modelRequests = 0;
+    let turnDone = false;
     const voice = new OpenAICompatibleVoice({
       listening: cfg.stt,
       speech: cfg.tts,
@@ -59,6 +70,8 @@ for (const scenario of [
       cfg, core, codec, voice, agent,
       memory: { thread: "call", resource: "call", options: {} },
       speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
+      onTurn: () => turnDone = true,
+      maxTurnWords: scenario.name === "limited spoken words" ? 4 : undefined,
       send: () => {}, hangup: () => {}, log: () => {},
     });
     t.after(() => session.end());
@@ -68,7 +81,8 @@ for (const scenario of [
     const silence = codec.encode(new Int16Array(160));
     for (let i = 0; i < 20; i++) session.onMedia(speech);
     for (let elapsed = 0; elapsed <= cfg.turn.endSilenceMs; elapsed += 20) session.onMedia(silence);
-    await t.waitFor(() => assert.match(spoken[1] ?? "", scenario.expected));
+    await t.waitFor(() => assert.ok(turnDone));
+    assert.match(spoken.slice(1).join(" "), scenario.expected);
     assert.equal(modelRequests, scenario.calls);
   });
 }

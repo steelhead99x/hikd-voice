@@ -1,0 +1,18 @@
+[Unit]
+Description=hikd-voice GPU assistant (outbound MoQ only). Use GPU_ID=gaming-001 (primary) or alienware (backup).
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hikd
+WorkingDirectory=/opt/hikd-voice
+EnvironmentFile=/etc/hikd-voice/gpu.env
+# Preload happens in-process at start; Restart=always keeps the box answering after a crash.
+ExecStart=/usr/bin/node --import tsx src/cli.ts serve
+Restart=always
+RestartSec=2
+# This host must not accept inbound voice ports. It only dials cdn.moq.pro outbound.
+
+[Install]
+WantedBy=multi-user.target

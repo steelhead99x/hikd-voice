@@ -1,4 +1,11 @@
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 mkdirSync("wasm", { recursive: true });
-copyFileSync("target/wasm32-unknown-unknown/release/hikd_audio.wasm", "wasm/hikd_audio.wasm");
-console.log("wasm/hikd_audio.wasm updated");
+for (const name of ["hikd_audio.wasm", "hikd_rind.wasm"]) {
+  const src = `target/wasm32-unknown-unknown/release/${name}`;
+  if (!existsSync(src)) {
+    console.warn(`skip ${name}: ${src} not built`);
+    continue;
+  }
+  copyFileSync(src, `wasm/${name}`);
+  console.log(`wasm/${name} updated`);
+}

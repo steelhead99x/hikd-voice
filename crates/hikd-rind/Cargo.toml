@@ -1,0 +1,17 @@
+[package]
+name = "hikd-rind"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Thin wasm/C ABI around rind for hikd-voice MoQ track encryption: AES-128-GCM, HKDF-SHA256, X25519, Ed25519."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rind = { version = "0.4", default-features = false }
+getrandom = "0.4"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(getrandom_backend, values("custom"))'] }

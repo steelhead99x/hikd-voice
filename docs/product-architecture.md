@@ -1,5 +1,9 @@
 # Voice products and architecture handoff
 
+The live phone design uses two implementations of KD's Assistant. Both use the same Telnyx-derived context and capabilities. Mastra answers 213 and 628. Native Pipecat answers 661 and 747. The product prototypes below record earlier experiments. [Production bindings](reference/production-lines.md)
+
+## Earlier product prototypes
+
 Pilot **Night Operator** and **Job Assistant** together. Night Operator tests whether a confirmed callback reaches its recipient. Job Assistant tests a calendar write and what happens when two callers choose the same slot. Ranch Desk and Meeting Watch can share the intake path while their specialized backends mature.
 
 ## Product decisions
@@ -10,6 +14,12 @@ Pilot **Night Operator** and **Job Assistant** together. Night Operator tests wh
 | Job Assistant | An emulator call spoke a reply. Separate calendar contract tests cover offered slots, explicit confirmation, backend conflicts and callback fallback. | Use a disposable calendar. Have two callers choose the same slot and check the actual event count, spoken result for each caller, and callback delivery. |
 | Ranch Desk | Emulator audio and intake work. Tests cover feeder proposal, readback and confirmation against a mock endpoint. Yard status reports backend availability only. | Start with a device simulator that records commands. Check target, duplicate handling, schedule limits and cancellation. Require operator-controlled authorization at the backend before connecting an actuator. |
 | Meeting Watch | Emulator audio and meeting-support intake work. | Deliver intake to a staging recipient. A meeting participant product also needs an authenticated room adapter, room-scoped access, visible join/leave state, and a test that access revocation ends participation. |
+
+## Shared assistant and transports
+
+Every line runs the same assistant core (`src/assistant/core.ts`): the KD's Assistant booking flow, confirmation rules, and recruiter guardrails. `templates/<id>/` holds only the persona (Ranch Desk, Job Assistant, Meeting Watch, Night Operator). `overlays/hikd` sets the spoken name to KD for production.
+
+Admission is transport-agnostic (`src/transport/`). The Telnyx adapter maps Call Control events onto that path (already served at `POST /telnyx/webhook`). The moq.pro adapter uses the same number-to-persona map, a loopback media pair for tests, and an outbound-only `@moq/net` client (`src/transport/moq-relay.ts`) that publishes and subscribes on a public moq-relay such as `https://cdn.moq.pro/anon`. The home GPU dials out; no inbound port or Cloudflare Tunnel is required for that media path. A thin public VPS should sit in front of Telnyx so the tower is never exposed. Cloudflare stays DNS/routing only. `MOQ_MIRROR_URL` remains rejected at startup because the encrypted mirror adapter is not wired. See [architecture.md](architecture.md) and [runbook-moq-outbound.md](runbook-moq-outbound.md).
 
 ## Runtime ownership
 
@@ -34,3 +44,15 @@ The local LFM3-Audio probe produced non-silent speech quickly, and an independen
 Run the unchanged scenario suite first, then hold back new phrasings for corrections, interrupted readbacks and ambiguous confirmations. Record actual tool events and receiver records. Exercise long-history compaction using separate call resources and check isolation. For the first pilot, repeat signed calls with background noise, time to first audio, and an independently transcribed reply. Count incomplete calls in the denominator. The two workflow rehearsals can run with `npm test`. Night Operator uses a loopback receiver that records the note and closes the connection before acknowledging a write. The calendar rehearsal uses a simulated receiver that awards the slot to one call and returns a conflict to the other. Verify durable records separately with a staging inbox and disposable calendar. Paid endpoints and carrier routing remain pending approval.
 
 [Per-case results and voice traces](benchmarks/local-rtx5070-2026-11-29.json) · [Named failures and tuning history](benchmarks/local-rtx5070-failures-2026-11-29.md) · [Runtime limits](limits.md)
+
+## Paired assistant runtimes
+
+Both runtimes use the `kds-assistant` overlay, the same bounded history from this call, and a common gate for calendar and callback writes. The Mastra Agent and native Pipecat LLM pipeline each perform their own streamed model turns. The carrier service handles admission, speech providers, barge-in, and playback for both. Recording is disabled in the live service.
+
+### UC booking
+
+The live voice service uses a booking-only service binding to the same calendar that serves [UC's public booking page](https://uc.hikd.ai/book). The versioned UC API adds an alternate deployment path using `POST /api/v1/calendar/slots` and `POST /api/v1/calendar/book`. Register the agent's public Ed25519 JWK in UC with only the `list_booking_slots` and `book_meeting` scopes. Set the two calendar URLs on the canonical UC origin and configure `CALENDAR_JWT_CLIENT_ID` and `CALENDAR_JWT_PRIVATE_JWK_FILE` on the voice host. Use MCP's `list_booking_slots` for inspecting availability. Keep confirmed writes on the voice service's existing tool path so the caller hears the readback and confirms before submission.
+
+**gaming-001** is the always-on primary GPU (Oracle Linux 10, Ryzen 9 5900XT, 2× RTX 5060 Ti 16 GB, vLLM). Models are preloaded and keep-warmed. **Alienware** is the backup. The thin VPS edge fails over or rejects cleanly if neither is warm. Both GPUs make only outbound MoQ connections.
+
+MoQ media between the edge and the GPU is encrypted with **rind** (see [e2ee.md](e2ee.md)). The PSTN/Telnyx leg cannot be E2EE. Cloudflare remains DNS and routing only; no Cloudflare compute in the live voice path on the recommended design.

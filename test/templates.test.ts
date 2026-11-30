@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BUILTIN_TEMPLATE_DIR, loadTemplates, parseNumberBindings, pickRandom, renderInstructions } from "../src/templates/index.ts";
+import { BUILTIN_TEMPLATE_DIR, loadTemplates, parseNumberBindings, pickRandom, renderInstructions, templateSearchDirs } from "../src/templates/index.ts";
 
 test("built-in job-assistant template loads and is generic", () => {
   const t = loadTemplates().get("job-assistant")!;
@@ -58,7 +58,8 @@ test("the four built-in agent templates can be bound independently", () => {
     assert.ok(template);
     assert.ok(template.tools.includes("take_message"));
     assert.ok(template.tools.includes("end_call"));
-    if (id !== "job-assistant") assert.ok(!template.tools.includes("book_meeting"));
+    assert.ok(template.tools.includes("book_meeting"));
+    assert.ok(template.tools.includes("get_available_times"));
     assert.doesNotMatch(template.instructions + JSON.stringify(template), /https?:\/\/|\+1\d{10}/);
     return template.description;
   });
@@ -71,3 +72,14 @@ test("a destination has a single unambiguous product binding", () => {
   assert.throws(() => parseNumberBindings(binding + "=extra"), /NUMBER_TEMPLATES/);
   assert.equal(parseNumberBindings(binding + "," + binding).size, 1);
 });
+
+test("overlay-only TEMPLATE_DIRS still keep built-in instructions", () => {
+  assert.throws(() => loadTemplates(["./overlays/hikd"]), /instructions.md is empty/);
+  const templates = loadTemplates(templateSearchDirs(["./overlays/hikd"]));
+  assert.ok(templates.get("job-assistant")!.instructions.trim());
+  assert.ok(templates.get("moq-pro")!.instructions.trim());
+  assert.match(templates.get("moq-pro")!.greeting, /Ranch Desk/);
+  assert.equal(templates.get("moq-pro")!.ownerName, "KD");
+  assert.equal(templates.get("job-assistant")!.ownerName, "KD");
+});
+
