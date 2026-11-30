@@ -67,6 +67,27 @@ test("signed call destinations select each built-in persona independently", asyn
   assert.equal(run.actions.filter(({ action }) => action === "answer").length, 4);
 });
 
+test("four signed numbers select two frameworks with a common assistant template", async (t) => {
+  const numbers = ["+12025550101", "+12025550102", "+12025550103", "+12025550104"];
+  const frameworks = ["mastra", "mastra", "pipecat", "pipecat"];
+  const env = {
+    ALLOWED_NUMBERS: numbers.join(","),
+    PIPECAT_AGENT_URL: "ws://127.0.0.1:17865/agent",
+    PIPECAT_AGENT_TOKEN: "test-credential-for-native-pipecat".repeat(2),
+    NUMBER_FRAMEWORKS: numbers.map((number, index) => `${number}=${frameworks[index]}`).join(","),
+    NUMBER_TEMPLATES: numbers.map(number => `${number}=job-assistant`).join(","),
+  };
+  const run = await setup(env);
+  t.after(() => run.svc.close());
+  for (const [index, framework] of frameworks.entries()) {
+    const { raw, headers } = await run.signed(initiated(`paired-${index}`, numbers[index], `+1202555011${index}`));
+    assert.equal((await run.svc.handleWebhook(raw, headers)).status, 200);
+    await t.waitFor(() => assert.equal(run.actions.filter(({ action }) => action === "answer").length, index + 1));
+    await t.waitFor(() => assert.match(run.logs.at(-1) ?? "", new RegExp(`"template":"job-assistant","framework":"${framework}"`)));
+  }
+  await assert.rejects(setup({ ...env, NUMBER_TEMPLATES: `${numbers[2]}=night-operator` }), /must share one assistant template/);
+});
+
 test("unsigned, tampered and replayed webhooks are rejected", async () => {
   const { svc, signed, actions } = await setup();
   const { raw, headers } = await signed(initiated("c1"));

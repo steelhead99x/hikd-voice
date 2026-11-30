@@ -1,5 +1,3 @@
-# The Pipecat assistant (A) talks to hikd-voice over a local WebSocket the
-# GPU process bridges to rind-encrypted MoQ. pipecat-ai is optional: when it
-# is installed the same transport is wrapped in a Pipecat Pipeline; otherwise
-# this runner still applies the shared screening and booking core.
+# The Python speech frontend talks to the shared call core over a loopback WebSocket.
 websockets>=12.0
+audioop-lts; python_version >= "3.13"

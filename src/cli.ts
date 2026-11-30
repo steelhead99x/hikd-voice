@@ -16,7 +16,7 @@ async function main() {
   }
   if (cmd !== "serve") throw new ConfigError(`unknown command ${cmd} (serve | prune [days])`);
   const gpu = cfg.gpu?.id && cfg.e2eeRootSecret
-    ? await startGpuRuntime(cfg, { echo: process.env.GPU_ECHO === "1", pipecatUrl: process.env.PIPECAT_URL })
+    ? await startGpuRuntime(cfg, { echo: process.env.GPU_ECHO === "1" })
     : undefined;
   const svc = cfg.gpu?.id && cfg.e2eeRootSecret ? undefined : createVoiceService(cfg);
   if (svc) await svc.listen();

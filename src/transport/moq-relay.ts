@@ -236,12 +236,8 @@ export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): P
   broadcast.announce();
 
   const remote = relay.consumeOrigin.request(subscribePath, { announced: true });
-  const session = attachSession(opts.call, track, remote, () => {
-    track.close();
-    broadcast.close();
-    relay.close();
-  }, { send: sendCipher, recv: recvCipher });
-  return Object.assign(session, { close: sessionCloser(track, broadcast, relay), relay });
+  const session = attachSession(opts.call, track, remote, sessionCloser(track, broadcast, relay), { send: sendCipher, recv: recvCipher });
+  return Object.assign(session, { relay });
 }
 
 function sessionCloser(track: Moq.Track.Producer, broadcast: Moq.Broadcast.Producer, relay: MoqRelayConnection) {
@@ -270,6 +266,12 @@ function attachSession(
   let audioHandler: ((frame: MediaFrame) => void) | undefined;
   let endedHandler: ((reason: string) => void) | undefined;
   let closed = false;
+  let remoteEnd: string | undefined;
+  const endFromRemote = (reason: string) => {
+    if (closed || remoteEnd !== undefined) return;
+    remoteEnd = reason;
+    endedHandler?.(reason);
+  };
 
   void (async () => {
     try {
@@ -283,11 +285,15 @@ function attachSession(
           if (!frame) break;
           const msg = decodeEnvelope(unprotectPayload(ciphers?.recv, frame.payload));
           if (msg.type === "audio") audioHandler?.({ pcm16: msg.pcm16, sampleRate: msg.sampleRate, timestampMs: msg.timestampMs });
-          else if (msg.type === "end") endedHandler?.(msg.reason ?? "remote_end");
+          else if (msg.type === "end") {
+            endFromRemote(msg.reason ?? "remote_end");
+            return;
+          }
         }
       }
+      endFromRemote("remote_track_closed");
     } catch (err) {
-      if (!closed) endedHandler?.(err instanceof Error ? err.message : String(err));
+      endFromRemote(err instanceof Error ? err.message : String(err));
     }
   })();
 
@@ -326,6 +332,7 @@ function attachSession(
     },
     onEnded: (cb) => {
       endedHandler = cb;
+      if (remoteEnd !== undefined) cb(remoteEnd);
     },
     close,
   };

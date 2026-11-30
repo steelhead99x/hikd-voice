@@ -1,5 +1,9 @@
 # Voice products and architecture handoff
 
+The live phone design uses two implementations of KD's Assistant. Both use the same Telnyx-derived context and capabilities. Mastra answers 213 and 628. Native Pipecat answers 661 and 747. The product prototypes below record earlier experiments. [Production bindings](reference/production-lines.md)
+
+## Earlier product prototypes
+
 Pilot **Night Operator** and **Job Assistant** together. Night Operator tests whether a confirmed callback reaches its recipient. Job Assistant tests a calendar write and what happens when two callers choose the same slot. Ranch Desk and Meeting Watch can share the intake path while their specialized backends mature.
 
 ## Product decisions
@@ -41,14 +45,13 @@ Run the unchanged scenario suite first, then hold back new phrasings for correct
 
 [Per-case results and voice traces](benchmarks/local-rtx5070-2026-11-29.json) · [Named failures and tuning history](benchmarks/local-rtx5070-failures-2026-11-29.md) · [Runtime limits](limits.md)
 
-## Two assistants, gaming-001, name-first and E2EE
+## Paired assistant runtimes
 
-The four numbers run to two assistants that share this core. The proposed split (override with `NUMBER_FRAMEWORKS`):
+Both runtimes use the `kds-assistant` overlay, the same bounded history from this call, and a common gate for calendar and callback writes. The Mastra Agent and native Pipecat LLM pipeline each perform their own streamed model turns. The carrier service handles admission, speech providers, barge-in, and playback for both. Recording is disabled in the live service.
 
-- Assistant B, Mastra (`hikd-voice`): +1 628 Ranch Desk, +1 213 Job Assistant
-- Assistant A, Pipecat (`assistants/pipecat`): +1 661 Meeting Watch, +1 747 Night Operator
+### UC booking
 
-Both book into the uc.hikd.ai calendar, take messages and call summaries, answer questions about KD, shield Kyle (no default transfer; take a message), and follow recruiter guardrails. They ask for the caller's name first and only then may say "Kyle" / "KD" if asked. A caller-name blacklist is loaded from `CALLER_NAME_BLACKLIST` or `CALLER_NAME_BLACKLIST_FILE` (never stored in the repo). Blacklisted callers get a generic office deflection, cannot book, and have their message flagged.
+The live voice service uses a booking-only service binding to the same calendar that serves [UC's public booking page](https://uc.hikd.ai/book). The versioned UC API adds an alternate deployment path using `POST /api/v1/calendar/slots` and `POST /api/v1/calendar/book`. Register the agent's public Ed25519 JWK in UC with only the `list_booking_slots` and `book_meeting` scopes. Set the two calendar URLs on the canonical UC origin and configure `CALENDAR_JWT_CLIENT_ID` and `CALENDAR_JWT_PRIVATE_JWK_FILE` on the voice host. Use MCP's `list_booking_slots` for inspecting availability. Keep confirmed writes on the voice service's existing tool path so the caller hears the readback and confirms before submission.
 
 **gaming-001** is the always-on primary GPU (Oracle Linux 10, Ryzen 9 5900XT, 2× RTX 5060 Ti 16 GB, vLLM). Models are preloaded and keep-warmed. **Alienware** is the backup. The thin VPS edge fails over or rejects cleanly if neither is warm. Both GPUs make only outbound MoQ connections.
 

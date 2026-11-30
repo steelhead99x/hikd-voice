@@ -2,7 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { llmProviderOptions } from "../src/agent/index.ts";
 import { loadConfig } from "../src/config.ts";
-import { writeFileSync, unlinkSync } from "node:fs";
+import { generateKeyPairSync, verify } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CalendarClient } from "../src/calendar/client.ts";
 import { baseEnv } from "./helpers.ts";
 
 test("config accepts a valid env", () => {
@@ -38,6 +42,39 @@ test("loopback http only when explicitly allowed", () => {
   assert.throws(() => loadConfig(baseEnv({ LLM_BASE_URL: "http://127.0.0.1:8000/v1" })));
   const c = loadConfig(baseEnv({ LLM_BASE_URL: "http://127.0.0.1:8000/v1", ALLOW_INSECURE_LOOPBACK: "true" }));
   assert.equal(c.llm.openaiCompatible?.baseUrl, "http://127.0.0.1:8000/v1");
+});
+
+test("calendar authenticates to the configured HTTPS origin with a short-lived Ed25519 JWT", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hikd-calendar-jwk-"));
+  const file = join(dir, "private.jwk");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  writeFileSync(file, JSON.stringify(privateKey.export({ format: "jwk" })), { mode: 0o600 });
+  try {
+    const origin = "https://calendar.example.test";
+    const env = baseEnv({
+      CALENDAR_SLOTS_URL: origin + "/slots", CALENDAR_BOOK_URL: origin + "/book",
+      CALENDAR_JWT_CLIENT_ID: "voice", CALENDAR_JWT_PRIVATE_JWK_FILE: file,
+    });
+    const cfg = loadConfig(env);
+    const calendar = new CalendarClient({ ...cfg.calendar!, fetch: async (url, init) => {
+      assert.equal(url, origin + "/slots");
+      assert.equal(init?.redirect, "error");
+      const auth = new Headers(init?.headers).get("authorization");
+      const [header, body, signature] = auth?.replace(/^Bearer /, "").split(".") ?? [];
+      assert.ok(header && body && signature);
+      assert.equal(verify(null, Buffer.from(header + "." + body), publicKey, Buffer.from(signature, "base64url")), true);
+      assert.deepEqual(JSON.parse(Buffer.from(header, "base64url").toString()), { alg: "EdDSA", typ: "JWT", kid: "voice" });
+      const { iat, exp, ...claims } = JSON.parse(Buffer.from(body, "base64url").toString());
+      assert.deepEqual(claims, { iss: "voice", sub: "voice", aud: origin });
+      assert.equal(exp - iat, 60);
+      return Response.json({ ok: true, slots: [] });
+    } });
+    await calendar.slots();
+    assert.throws(() => loadConfig({ ...env, CALENDAR_BOOK_URL: "https://other.example.test/book" }), /share an HTTPS origin/);
+    assert.throws(() => loadConfig({ ...env, CALENDAR_AUTH_VALUE: "Bearer duplicate" }), /either signed calendar JWT or static/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("caller-name blacklist loads from env, never from a baked-in list", () => {
@@ -103,4 +140,21 @@ test("E2EE_ROOT_SECRET_FILE loads a secret without putting it in the command lin
   } finally {
     unlinkSync(file);
   }
+});
+
+test("feeder configuration validates parsed lists and preserves tool and signature overrides", () => {
+  const defaults = loadConfig(baseEnv({}));
+  assert.ok(defaults.allowedTools.has("feed_once"));
+  assert.equal(defaults.feeder, undefined);
+  assert.equal(defaults.telnyx.verifyStreamSignature, false);
+  assert.equal(loadConfig(baseEnv({ TELNYX_VERIFY_STREAM_SIGNATURE: "true" })).telnyx.verifyStreamSignature, true);
+  const feeder = { FEEDER_URL: "https://feeder.example.test", FEEDER_ALLOWED_CALLERS: "+15550001111", FEEDER_TARGETS: "demo-pen" };
+  assert.throws(() => loadConfig(baseEnv({ ...feeder, FEEDER_ALLOWED_CALLERS: " , , " })), /valid E.164/);
+  assert.throws(() => loadConfig(baseEnv({ ...feeder, FEEDER_ALLOWED_CALLERS: "invalid" })), /valid E.164/);
+  assert.throws(() => loadConfig(baseEnv({ ...feeder, FEEDER_TARGETS: " , , " })), /valid target IDs/);
+  assert.throws(() => loadConfig(baseEnv({ ...feeder, FEEDER_TARGETS: "bad target" })), /valid target IDs/);
+  const enabled = loadConfig(baseEnv({ ...feeder, ALLOWED_TOOLS: "watch_yard" }));
+  assert.deepEqual([...enabled.allowedTools], ["watch_yard"]);
+  assert.deepEqual([...enabled.feeder!.allowedCallers], [feeder.FEEDER_ALLOWED_CALLERS]);
+  assert.deepEqual([...enabled.feeder!.targets], [feeder.FEEDER_TARGETS]);
 });

@@ -90,11 +90,13 @@ async function oneCall(opts: {
   let secondBurstAt: number | undefined;
   let audioBytes = 0;
   let lastAudioAt = 0;
+  let utteranceEnd: number | undefined;
   caller.onAudio((frame) => {
-    const now = performance.now();
     audioBytes += frame.pcm16.byteLength;
+    if (frame.pcm16.reduce((sum, sample) => sum + sample * sample, 0) <= frame.pcm16.length * 225 ** 2) return;
+    const now = performance.now();
     if (firstAudioAt === undefined) firstAudioAt = now;
-    else if (secondBurstAt === undefined && lastAudioAt && now - lastAudioAt > 350 && now > tSent) secondBurstAt = now;
+    else if (secondBurstAt === undefined && utteranceEnd !== undefined && lastAudioAt && now - lastAudioAt > 350) secondBurstAt = now;
     lastAudioAt = now;
   });
   offerPub.write(encodeOffer(rind, root, {
@@ -104,13 +106,16 @@ async function oneCall(opts: {
     framework: opts.framework,
     gpuId: "gaming-001",
   }));
-  const tSent = await new Promise<number>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout waiting for greeting audio")), opts.timeoutMs);
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      clearInterval(tick);
+      reject(new Error("timeout waiting for greeting audio"));
+    }, opts.timeoutMs);
     const tick = setInterval(() => {
       if (firstAudioAt !== undefined) {
         clearInterval(tick);
         clearTimeout(timer);
-        resolve(performance.now());
+        resolve();
       }
     }, 20);
   }).catch((err) => {
@@ -128,7 +133,6 @@ async function oneCall(opts: {
   const rate = opts.sampleRate;
   const frame = Math.floor(rate * 0.02) || 1;
   const frameMs = 20;
-  const tUtt = performance.now();
   const sendPaced = async (pcm: Int16Array) => {
     const tStart = performance.now();
     await caller.sendAudio({ pcm16: pcm, sampleRate: rate, timestampMs: Date.now() });
@@ -138,6 +142,7 @@ async function oneCall(opts: {
   for (let i = 0; i < opts.pcm.length; i += frame) {
     await sendPaced(opts.pcm.subarray(i, i + frame));
   }
+  utteranceEnd = performance.now();
   const silenceFrame = new Int16Array(frame);
   for (let i = 0; i < 30; i++) await sendPaced(silenceFrame);
 
@@ -149,9 +154,10 @@ async function oneCall(opts: {
   await caller.sendHangup("bench_done").catch(() => {});
   caller.close();
   return {
-    ok: firstAudioAt !== undefined,
+    ok: secondBurstAt !== undefined,
     greetingMs: firstAudioAt !== undefined ? firstAudioAt - tOffer : undefined,
-    turnMs: secondBurstAt !== undefined ? secondBurstAt - tUtt : undefined,
+    turnMs: secondBurstAt !== undefined ? secondBurstAt - utteranceEnd : undefined,
+    error: secondBurstAt === undefined ? "timeout waiting for reply audio" : undefined,
     audioBytes,
   };
 }
@@ -198,6 +204,7 @@ async function main() {
   const audio = wav ? loadWavPcm(wav) : { pcm: tonePcm(), sampleRate: 16000 };
   const url = relayUrlFromEnv();
   const report: unknown[] = [];
+  let failures = 0;
   console.log(JSON.stringify({
     starting: true,
     relay: publicRelayUrl(url),
@@ -213,16 +220,14 @@ async function main() {
       runGroup("pipecat", "+16615420572", concurrency, audio.pcm, audio.sampleRate, timeoutMs),
     ]);
     report.push({ round: r + 1, mastra, pipecat });
+    failures += mastra.fail + pipecat.fail;
     console.log(JSON.stringify({ round: r + 1, mastra, pipecat }));
   }
-  const flat = (fw: "mastra" | "pipecat", key: "greeting" | "turn") =>
-    (report as Array<Record<string, { [k: string]: { [j: string]: { p50: number; p95: number } } }>>)
-      .map((row) => row[fw]?.[key])
-      .filter(Boolean);
   console.log(JSON.stringify({ done: true, rounds: report }, null, 2));
+  return failures === 0;
 }
 
-main().then(() => process.exit(0)).catch((err) => {
+main().then((ok) => process.exit(ok ? 0 : 1)).catch((err) => {
   console.error(String(err instanceof Error ? err.message : err));
   process.exit(1);
 });

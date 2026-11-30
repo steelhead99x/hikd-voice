@@ -73,6 +73,14 @@ export interface Screening {
   readonly blacklistSize: number;
 }
 
+/** Recognize a complete explicit introduction before enabling tool selection. */
+export function callerNameFromIntroduction(transcript: string): string | undefined {
+  const match = /^(?:(?:hi|hello|hey)[,!]?\s+)?(?:my name is|this is|i am|i['’]m)\s+([\p{L}][\p{L}'’.-]*(?:\s+[\p{L}][\p{L}'’.-]*){0,2})[.!?]?$/iu.exec(transcript.trim());
+  const name = match?.[1]?.replace(/[.]+$/, "");
+  if (!name || /\b(?:calling|looking|trying|interested|here|with|from|selling|hiring|busy|fine|good|sorry|not|and|or)\b/i.test(name)) return undefined;
+  return name;
+}
+
 export function createScreening(blacklist: readonly string[]): Screening {
   let current: ScreeningState = { nameCollected: false, blacklisted: false };
   return {
@@ -88,7 +96,7 @@ export function createScreening(blacklist: readonly string[]): Screening {
       current = {
         callerName: name.trim(),
         nameCollected: true,
-        blacklisted: isBlacklistedName(name, blacklist),
+        blacklisted: current.blacklisted || isBlacklistedName(name, blacklist),
       };
       return { ...current };
     },

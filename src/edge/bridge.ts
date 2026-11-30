@@ -67,6 +67,7 @@ interface Pending {
   mediaUrl: string;
   expires: ReturnType<typeof setTimeout>;
   close?: () => void;
+  offer?: () => void;
   moq?: Promise<import("../transport/types.ts").TransportSession & { close: () => void }>;
 }
 
@@ -96,20 +97,30 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
     url: cfg.moqRelay?.url,
     jwt: cfg.moqRelay?.jwt ?? relayJwtFromEnv(),
   };
-  const offerPubs = new Map<string, TrackPublisher>();
+  const offerPubs = new Map<string, Promise<TrackPublisher>>();
   const offerPub = async (gpuId: GpuId, framework: AssistantFramework) => {
     const key = `${gpuId}/${framework}`;
     const existing = offerPubs.get(key);
     if (existing) return existing;
-    const pub = await startOfferPublisher({ ...relayOpts, gpuId, framework });
-    offerPubs.set(key, pub);
-    return pub;
+    const pending = startOfferPublisher({ ...relayOpts, gpuId, framework });
+    offerPubs.set(key, pending);
+    try {
+      const publisher = await pending;
+      void publisher.relay.closed.finally(() => {
+        if (offerPubs.get(key) === pending) offerPubs.delete(key);
+      }).catch(() => {});
+      return publisher;
+    } catch (err) {
+      if (offerPubs.get(key) === pending) offerPubs.delete(key);
+      throw err;
+    }
   };
 
   const drop = (call: Pending) => {
     clearTimeout(call.expires);
     pending.delete(call.callId);
     try { call.close?.(); } catch { /* already */ }
+    void call.moq?.then((moq) => moq.close()).catch(() => {});
   };
 
   async function handleWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>) {
@@ -189,7 +200,8 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
         gpuId: chosen.gpuId,
       };
       const pub = await offerPub(chosen.gpuId, framework);
-      pub.write(encodeOffer(rind, root, offer));
+      const sealed = encodeOffer(rind, root, offer);
+      call.offer = () => pub.write(sealed);
       const moq = createHostedMoqTransport({
         ...relayOpts,
         call: { transport: "moq", callId: ev.callControlId, from: ev.from, to: ev.to },
@@ -233,6 +245,11 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       ws,
       codec,
       moq,
+      onStart: () => {
+        const offer = call.offer;
+        call.offer = undefined;
+        offer?.();
+      },
       onClose: () => {
         const c = pending.get(call.callId);
         if (c) drop(c);
@@ -334,7 +351,8 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       pending.set(callId, call);
       try {
         const pub = await offerPub(chosen.gpuId, framework);
-        pub.write(encodeOffer(rind, root, { callId, from, to, templateId: decision.templateId, framework, gpuId: chosen.gpuId }));
+        const sealed = encodeOffer(rind, root, { callId, from, to, templateId: decision.templateId, framework, gpuId: chosen.gpuId });
+        call.offer = () => pub.write(sealed);
         const moq = createHostedMoqTransport({
           ...relayOpts,
           call: { transport: "moq", callId, from, to },
@@ -448,10 +466,9 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       for (const stop of closers) {
         try { stop(); } catch { /* already */ }
       }
-      for (const pub of offerPubs.values()) {
-        try { pub.close(); } catch { /* already */ }
-      }
+      const publishers = [...offerPubs.values()];
       offerPubs.clear();
+      await Promise.allSettled(publishers.map(async (publisher) => (await publisher).close()));
       wss.close();
       const s = server;
       server = undefined;

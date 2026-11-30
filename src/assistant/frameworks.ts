@@ -1,23 +1,16 @@
-/**
- * Four numbers, two assistants. Kyle does not care which number goes to which
- * framework, so this is the proposed split. Both assistants use the same shared
- * core (booking, messages, KD answers, shielding, recruiter rules, name-first,
- * blacklist). Only the runtime differs: Mastra (hikd-voice) vs a Pipecat pipeline.
- *
- * Override with NUMBER_FRAMEWORKS=+16285611999=mastra,+1...=pipecat
- */
+import { PRODUCTION_LINE_BINDINGS } from "./core.ts";
+
 export type AssistantFramework = "mastra" | "pipecat";
 
-export const PROPOSED_FRAMEWORK_BINDINGS = [
-  { e164: "+16285611999", npa: "628", name: "Ranch Desk", framework: "mastra" as const, reason: "Booking-heavy business line; Mastra already owns the calendar and tool loop." },
-  { e164: "+12138741086", npa: "213", name: "Job Assistant", framework: "mastra" as const, reason: "Same booking and recruiter-screening tools as Ranch Desk." },
-  { e164: "+16615420572", npa: "661", name: "Meeting Watch", framework: "pipecat" as const, reason: "Intake / meeting-support line on the Pipecat pipeline, same shared core." },
-  { e164: "+17472917012", npa: "747", name: "Night Operator", framework: "pipecat" as const, reason: "After-hours messages on the Pipecat pipeline, same shared core." },
-] as const;
+export const PROPOSED_FRAMEWORK_BINDINGS = PRODUCTION_LINE_BINDINGS.map((line) => ({
+  ...line,
+  framework: (line.npa === "628" || line.npa === "213" ? "mastra" : "pipecat") as AssistantFramework,
+}));
 
-export function parseFrameworkBindings(raw: string | undefined): Map<string, AssistantFramework> {
+export function parseFrameworkBindings(raw: string | undefined, useDefaults = true): Map<string, AssistantFramework> {
   const map = new Map<string, AssistantFramework>();
-  for (const line of PROPOSED_FRAMEWORK_BINDINGS) map.set(line.e164, line.framework);
+  if (useDefaults) for (const line of PROPOSED_FRAMEWORK_BINDINGS) map.set(line.e164, line.framework);
+  const explicit = new Set<string>();
   if (!raw?.trim()) return map;
   for (const part of raw.split(",")) {
     const trimmed = part.trim();
@@ -26,7 +19,9 @@ export function parseFrameworkBindings(raw: string | undefined): Map<string, Ass
     if (eq <= 0) throw new Error(`NUMBER_FRAMEWORKS entry ${trimmed} must look like +1NPAXXXXXXX=mastra|pipecat`);
     const e164 = trimmed.slice(0, eq).trim();
     const framework = trimmed.slice(eq + 1).trim();
+    if (!/^\+\d{6,15}$/.test(e164) || explicit.has(e164)) throw new Error("NUMBER_FRAMEWORKS requires distinct E.164 numbers");
     if (framework !== "mastra" && framework !== "pipecat") throw new Error(`NUMBER_FRAMEWORKS: unknown framework ${framework}`);
+    explicit.add(e164);
     map.set(e164, framework);
   }
   return map;

@@ -6,25 +6,19 @@ import {
   SHARED_ASSISTANT_INSTRUCTIONS,
   SHARED_BOOKING_TOOLS,
 } from "../src/assistant/index.ts";
-import { loadTemplates, renderInstructions } from "../src/templates/index.ts";
+import { fileURLToPath } from "node:url";
+import { loadTemplates, renderInstructions, templateSearchDirs } from "../src/templates/index.ts";
+import { RECRUITER_PRIVACY_RULES } from "../src/assistant/recruiter.ts";
 
-const TEMPLATE_BY_NPA: Record<string, string> = {
-  "628": "moq-pro",
-  "213": "job-assistant",
-  "661": "meeting-watch",
-  "747": "night-operator",
-};
-
-const templates = loadTemplates();
+const templates = loadTemplates(templateSearchDirs([fileURLToPath(new URL("../overlays/hikd", import.meta.url))]));
 const personas = PROPOSED_FRAMEWORK_BINDINGS.map((line) => {
-  const id = TEMPLATE_BY_NPA[line.npa]!;
+  const id = line.templateId;
   const tmpl = templates.get(id);
   if (!tmpl) throw new Error(`missing template ${id}`);
   return {
     e164: line.e164,
-    name: line.name,
+    name: tmpl.name,
     framework: line.framework,
-    reason: line.reason,
     templateId: id,
     greeting: tmpl.greeting,
     tools: tmpl.tools,
@@ -43,6 +37,7 @@ process.stdout.write(
       calendar: { slotsUrl: HIKD_CALENDAR_SLOTS_URL, bookUrl: HIKD_CALENDAR_BOOK_URL },
       sharedTools: SHARED_BOOKING_TOOLS,
       blacklistDeflection: BLACKLIST_DEFLECTION,
+      recruiterPrivacy: RECRUITER_PRIVACY_RULES,
       sharedInstructionsChars: SHARED_ASSISTANT_INSTRUCTIONS.length,
       personas,
     },
