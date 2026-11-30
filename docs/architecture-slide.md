@@ -2,7 +2,7 @@
 
 **One-slide brief.** Cloudflare is DNS/routing only. The home GPU is outbound-only. Tunnel-into-tower is fallback only.
 
-## Recommended (no tunnel into the GPU)
+## Recommended (no tunnel into the GPU; gaming-001 primary, Alienware backup)
 
 ```
 Caller ──► Telnyx (628 / 213 / 661 / 747)
@@ -48,3 +48,22 @@ Caller ──► Telnyx (628 / 213 / 661 / 747)
 | Telnyx-hosted KD's Assistant | **~$60** (short-call rounding can be much higher) |
 
 Sources and assumptions: [architecture.md](architecture.md). Telnyx inbound $0.002/min is from 29 Nov hikd Local Voice CDRs (**measured**). moq.pro Voice AI $0.01/min is from the moq-pro-plugin skill, not a public pricing page.
+
+
+## E2EE coverage (rind)
+
+| Leg | Protection |
+|---|---|
+| PSTN ↔ Telnyx | Not E2EE (Telnyx decrypts SRTP). Plaintext at the carrier. |
+| Telnyx ↔ VPS edge | TLS. Plaintext at the edge (trusted). |
+| Edge ↔ moq.pro ↔ gaming-001 / Alienware | **rind E2EE**. Relay sees only ciphertext. |
+| Browser ↔ GPU | **rind E2EE** when the client can run rind. |
+| Inside the assistant | Plaintext (must transcribe, book, speak). |
+
+## Two assistants (shared core)
+
+628 + 213 → Mastra. 661 + 747 → Pipecat. Name first, then Kyle/KD only if asked. Env-only name blacklist. No default transfer.
+
+gaming-001 stays full time with models kept hot; the edge fails over to Alienware or rejects cleanly.
+
+Measured rind E2EE overhead on cdn.moq.pro/anon (box, 8:10 PM PT 29 Nov 2026): **+17 ms** median RTT (358 → 375 ms). Relay saw only ciphertext.

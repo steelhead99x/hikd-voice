@@ -5,6 +5,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { CalendarClient } from "../src/calendar/client.ts";
 import { loadTemplates } from "../src/templates/index.ts";
+import { createScreening, parseNameBlacklistText, BLACKLIST_DEFLECTION } from "../src/assistant/screening.ts";
 import { buildTools, type CallToolContext } from "../src/tools/index.ts";
 import { toolReply, voiceTurnContext } from "../src/agent/turn.ts";
 import { areaCodeInfo, normalizeNanp } from "../src/lookup/area-code.ts";
@@ -381,4 +382,41 @@ test("calendar and feeder requests offer intake when their backends are absent",
   assert.match((await confirm(calendar, "Can you check the calendar?")) ?? "", /calendar is unavailable.*leave a message/);
   const ranch = buildTools(ctx([], { template: loadTemplates().get("moq-pro")! }), new Set(["feed_once", "take_message"]));
   assert.match((await confirm(ranch, "Please feed the demo pen once.")) ?? "", /feeder is unavailable.*leave a message/);
+});
+
+
+test("a fake blacklisted name cannot book, and a message is flagged without saying the owner name", async () => {
+  const screening = createScreening(parseNameBlacklistText("Mabel Testblock, Zed Fakeblocked"));
+  const calendarLog: Parameters<typeof fakeFetch>[0] = [];
+  const notes: { body: Record<string, unknown> }[] = [];
+  const booked = buildTools(ctx(calendarLog, { screening }), new Set(["get_available_times", "book_meeting"]));
+  const listed = await run(booked.tools.get_available_times, {});
+  assert.equal(listed.ok, true, "times may be listed before a name is recorded");
+  const context = voiceTurnContext("Read it back", 1);
+  const attempt = await booked.tools.book_meeting.execute(
+    { slotId: 11, startAt: slots[0]!.startAt, name: "Mabel Testblock", email: "mabel@example.test", topic: "Intro" },
+    { requestContext: context },
+  );
+  assert.equal(attempt.ok, false);
+  assert.equal(attempt.reason, "caller_not_eligible");
+  assert.equal(toolReply(context), BLACKLIST_DEFLECTION);
+  assert.equal(calendarLog.some((l) => l.url.endsWith("/book")), false);
+
+  const noteWorkflow = buildTools(ctx([], {
+    screening: createScreening(parseNameBlacklistText("Zed Fakeblocked")),
+    notes: {
+      url: "https://notes.test/callback",
+      fetch: async (_url: string | URL, init?: RequestInit) => {
+        notes.push({ body: init?.body ? JSON.parse(String(init.body)) : {} });
+        return new Response(null, { status: 204 });
+      },
+    },
+  }), new Set(["take_message"]));
+  const note = { name: "Zed Fakeblocked", reason: "Calling about a meeting", callbackNumber: "+12125550102" };
+  await run(noteWorkflow.tools.take_message, note, "Read it back", 1);
+  const saved = await confirm(noteWorkflow);
+  assert.match(String(saved), /office/);
+  assert.doesNotMatch(String(saved), /Kyle|KD/);
+  assert.equal(notes[0]?.body.flagged, true);
+  assert.equal(notes[0]?.body.flagReason, "name_blacklist");
 });

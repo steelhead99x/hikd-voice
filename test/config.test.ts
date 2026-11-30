@@ -38,3 +38,15 @@ test("loopback http only when explicitly allowed", () => {
   const c = loadConfig(baseEnv({ LLM_BASE_URL: "http://127.0.0.1:8000/v1", ALLOW_INSECURE_LOOPBACK: "true" }));
   assert.equal(c.llm.openaiCompatible?.baseUrl, "http://127.0.0.1:8000/v1");
 });
+
+test("caller-name blacklist loads from env, never from a baked-in list", () => {
+  const empty = loadConfig(baseEnv({}));
+  assert.deepEqual(empty.callerNameBlacklist, []);
+  const loaded = loadConfig(baseEnv({ CALLER_NAME_BLACKLIST: "Mabel Testblock, Zed Fakeblocked" }));
+  assert.deepEqual(loaded.callerNameBlacklist, ["mabel testblock", "zed fakeblocked"]);
+  const frameworks = loadConfig(baseEnv({ NUMBER_FRAMEWORKS: "+16285611999=pipecat" }));
+  assert.equal(frameworks.frameworks?.numberBindingsRaw, "+16285611999=pipecat");
+  const gpu = loadConfig(baseEnv({ GPU_ID: "gaming-001", KEEP_WARM_MS: "15000" }));
+  assert.equal(gpu.gpu?.id, "gaming-001");
+  assert.equal(gpu.gpu?.keepWarmMs, 15000);
+});

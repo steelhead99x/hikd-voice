@@ -2,6 +2,7 @@
 import { loadConfig, ConfigError } from "./config.ts";
 import { createMemory, pruneOldThreads } from "./memory/index.ts";
 import { createVoiceService } from "./service.ts";
+import { startKeepWarm } from "./gpu/warmup.ts";
 
 async function main() {
   const cfg = loadConfig();
@@ -15,7 +16,13 @@ async function main() {
   if (cmd !== "serve") throw new ConfigError(`unknown command ${cmd} (serve | prune [days])`);
   const svc = createVoiceService(cfg);
   await svc.listen();
+  const warm = cfg.gpu?.id
+    ? startKeepWarm(cfg, (status) => {
+        console.error(JSON.stringify({ warmup: status, gpu: cfg.gpu?.id }));
+      }, cfg.gpu.keepWarmMs)
+    : undefined;
   const stop = async () => {
+    warm?.stop();
     await svc.close();
     process.exit(0);
   };

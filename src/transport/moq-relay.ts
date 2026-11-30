@@ -14,6 +14,24 @@
 import { randomUUID } from "node:crypto";
 import * as Moq from "@moq/net";
 import type { IncomingCall, MediaFrame, TransportSession } from "./types.ts";
+import type { TrackCipher } from "./e2ee.ts";
+import { looksLikePlaintextEnvelope } from "./rind-e2ee.ts";
+
+export function protectPayload(cipher: TrackCipher | undefined, plaintext: Uint8Array): Uint8Array {
+  if (!cipher) return plaintext;
+  return cipher.seal(plaintext, new Uint8Array(0));
+}
+
+export function unprotectPayload(cipher: TrackCipher | undefined, payload: Uint8Array): Uint8Array {
+  if (!cipher) {
+    if (payload.length >= 4 && payload[0] === 0x48 && payload[1] === 0x4b && payload[2] === 0x56 && payload[3] === 0x45) {
+      throw new Error("received rind ciphertext but no E2EE cipher is configured; refusing to pass ciphertext as audio");
+    }
+    return payload;
+  }
+  if (looksLikePlaintextEnvelope(payload)) throw new Error("refusing plaintext MoQ audio; E2EE is required");
+  return cipher.open(payload, new Uint8Array(0));
+}
 
 export const DEFAULT_MOQ_RELAY_URL = "https://cdn.moq.pro/anon";
 export const MEDIA_TRACK = "media";
@@ -146,6 +164,8 @@ export interface HostedMoqSessionOptions extends MoqRelayConnectOptions {
   call: IncomingCall;
   /** "assistant" publishes response audio and subscribes to request audio. "caller" is the inverse (edge / test). */
   role?: "assistant" | "caller";
+  /** Required for production media. The relay must only see ciphertext. */
+  cipher?: TrackCipher;
 }
 
 export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): Promise<TransportSession & { close: () => void; relay: MoqRelayConnection }> {
@@ -165,7 +185,7 @@ export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): P
     track.close();
     broadcast.close();
     relay.close();
-  });
+  }, opts.cipher);
   return Object.assign(session, { close: sessionCloser(track, broadcast, relay), relay });
 }
 
@@ -190,6 +210,7 @@ function attachSession(
   publishTrack: Moq.Track.Producer,
   remote: { active: Moq.Signals.Getter<Moq.Broadcast.Consumer | undefined> },
   onClose: () => void,
+  cipher?: TrackCipher,
 ): TransportSession & { close: () => void } {
   let audioHandler: ((frame: MediaFrame) => void) | undefined;
   let endedHandler: ((reason: string) => void) | undefined;
@@ -205,7 +226,7 @@ function attachSession(
         for (;;) {
           const frame = await group.readFrame();
           if (!frame) break;
-          const msg = decodeEnvelope(frame.payload);
+          const msg = decodeEnvelope(unprotectPayload(cipher, frame.payload));
           if (msg.type === "audio") audioHandler?.({ pcm16: msg.pcm16, sampleRate: msg.sampleRate, timestampMs: msg.timestampMs });
           else if (msg.type === "end") endedHandler?.(msg.reason ?? "remote_end");
         }
@@ -226,12 +247,12 @@ function attachSession(
     sendAudio: async (frame) => {
       const group = publishTrack.appendGroup();
       group.writeFrame({
-        payload: encodeEnvelope({
+        payload: protectPayload(cipher, encodeEnvelope({
           type: "audio",
           sampleRate: frame.sampleRate,
           timestampMs: frame.timestampMs ?? Date.now(),
           pcm16: frame.pcm16,
-        }),
+        })),
         timestamp: Moq.Time.Timestamp.now(),
       });
       group.close();
@@ -239,7 +260,7 @@ function attachSession(
     sendHangup: async (reason) => {
       const group = publishTrack.appendGroup();
       group.writeFrame({
-        payload: encodeEnvelope({ type: "end", reason }),
+        payload: protectPayload(cipher, encodeEnvelope({ type: "end", reason })),
         timestamp: Moq.Time.Timestamp.now(),
       });
       group.close();
@@ -276,7 +297,13 @@ export interface RelayRoundTripFailure {
 }
 
 /** Two outbound sessions through the same relay, synthetic payload only. Same-process clocks. */
-export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { timeoutMs?: number } = {}): Promise<RelayRoundTripResult | RelayRoundTripFailure> {
+export interface EncryptedRelayRoundTripResult extends RelayRoundTripResult {
+  firstRawPayloadIsPlaintext: boolean;
+  firstRawPayloadStartsWithMagic: string;
+  decryptedOk: boolean;
+}
+
+export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { timeoutMs?: number; encrypt?: { down: TrackCipher; up: TrackCipher }; captureRaw?: boolean } = {}): Promise<RelayRoundTripResult | RelayRoundTripFailure | EncryptedRelayRoundTripResult> {
   const timeoutMs = opts.timeoutMs ?? 20_000;
   const probeId = randomUUID();
   const downPath = probeBroadcastPath(probeId, "down");
@@ -313,23 +340,25 @@ export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { tim
     const t0 = performance.now();
     const pingGroup = downTrack.appendGroup();
     pingGroup.writeFrame({
-      payload: encodeEnvelope({ type: "ping", t0 }),
+      payload: protectPayload(opts.encrypt?.down, encodeEnvelope({ type: "ping", t0 })),
       timestamp: Moq.Time.Timestamp.now(),
     });
     pingGroup.close();
 
-    const first = await readFirstEnvelope(downSub, timeoutMs);
+    const firstRaw = await readFirstPayload(downSub, timeoutMs);
     const announceToFirstByteMs = performance.now() - t0;
+    const first = decodeEnvelope(unprotectPayload(opts.encrypt?.down, firstRaw));
     if (first.type !== "ping" || first.t0 !== t0) throw new Error("unexpected first frame from relay");
     const oneWayMs = announceToFirstByteMs;
 
     const pongGroup = upTrack.appendGroup();
     pongGroup.writeFrame({
-      payload: encodeEnvelope({ type: "pong", t0 }),
+      payload: protectPayload(opts.encrypt?.up, encodeEnvelope({ type: "pong", t0 })),
       timestamp: Moq.Time.Timestamp.now(),
     });
     pongGroup.close();
-    const pong = await readFirstEnvelope(upSub, timeoutMs);
+    const pongRaw = await readFirstPayload(upSub, timeoutMs);
+    const pong = decodeEnvelope(unprotectPayload(opts.encrypt?.up, pongRaw));
     const rttMs = performance.now() - t0;
     if (pong.type !== "pong" || pong.t0 !== t0) throw new Error("unexpected echo frame from relay");
 
@@ -338,8 +367,8 @@ export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { tim
     downBroadcast.close();
     upBroadcast.close();
 
-    return {
-      ok: true,
+    const base = {
+      ok: true as const,
       url: url.origin + url.pathname,
       version: publisher.version,
       transport: publisher.transport,
@@ -348,8 +377,18 @@ export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { tim
       announceToFirstByteMs,
       oneWayMs,
       rttMs,
-      label: "measured",
+      label: "measured" as const,
     };
+    if (opts.encrypt) {
+      const magic = String.fromCharCode(...firstRaw.slice(0, 4));
+      return {
+        ...base,
+        firstRawPayloadIsPlaintext: looksLikePlaintextEnvelope(firstRaw),
+        firstRawPayloadStartsWithMagic: magic,
+        decryptedOk: first.type === "ping",
+      };
+    }
+    return base;
   } catch (err) {
     return { ok: false, url: url.origin + url.pathname, error: err instanceof Error ? err.message : String(err), label: "measured" };
   } finally {
@@ -378,13 +417,13 @@ async function waitForActive(
   return active;
 }
 
-async function readFirstEnvelope(track: Moq.Track.Subscriber, timeoutMs: number): Promise<MoqEnvelope> {
+async function readFirstPayload(track: Moq.Track.Subscriber, timeoutMs: number): Promise<Uint8Array> {
   const work = (async () => {
     const group = await track.recvGroup();
     if (!group) throw new Error("relay subscription ended before the first frame");
     const frame = await group.readFrame();
     if (!frame) throw new Error("empty first group from relay");
-    return decodeEnvelope(frame.payload);
+    return frame.payload;
   })();
   return Promise.race([
     work,

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { loadNameBlacklist } from "./assistant/screening.ts";
 import { parseNumberBindings } from "./templates/index.ts";
 /**
  * Configuration, from environment variables only. See .env.example for every key.
@@ -66,6 +68,12 @@ export interface Config {
   moqOfferSecret?: string;
   /** Outbound moq.pro / moq-relay URL. The process dials out; no inbound tunnel is required. */
   moqRelay?: { url: string; jwt?: string };
+  /** Root secret for rind track encryption. Never send this to moq.pro or commit it. */
+  e2eeRootSecret?: string;
+  /** Comma-separated caller-name blacklist (also CALLER_NAME_BLACKLIST_FILE). Not stored in the repo. */
+  callerNameBlacklist: string[];
+  frameworks?: { numberBindingsRaw?: string };
+  gpu?: { id?: "gaming-001" | "alienware"; framework?: "mastra" | "pipecat"; keepWarmMs: number };
   templates: { dirs: string[]; numberBindings: Map<string, string>; defaultId: string };
   /** Global tool allowlist, intersected with each template's tool list. */
   allowedTools: Set<string>;
@@ -226,6 +234,16 @@ export function loadConfig(env: Env = process.env): Config {
     moqRelay: {
       url: (env.MOQ_RELAY_URL?.trim() || "https://cdn.moq.pro/anon"),
       jwt: env.MOQ_RELAY_JWT?.trim() || undefined,
+    },
+    e2eeRootSecret: env.E2EE_ROOT_SECRET?.trim() || undefined,
+    callerNameBlacklist: loadNameBlacklist(env, env.CALLER_NAME_BLACKLIST_FILE
+      ? (path) => readFileSync(path, "utf8")
+      : undefined),
+    frameworks: { numberBindingsRaw: env.NUMBER_FRAMEWORKS?.trim() || undefined },
+    gpu: {
+      id: env.GPU_ID === "alienware" || env.GPU_ID === "gaming-001" ? env.GPU_ID : undefined,
+      framework: env.GPU_FRAMEWORK === "pipecat" || env.GPU_FRAMEWORK === "mastra" ? env.GPU_FRAMEWORK : undefined,
+      keepWarmMs: num(env, "KEEP_WARM_MS", 30_000),
     },
     templates: {
       dirs: (env.TEMPLATE_DIRS ?? "").split(",").map((s) => s.trim()).filter(Boolean),

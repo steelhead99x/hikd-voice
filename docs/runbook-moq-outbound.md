@@ -70,3 +70,20 @@ Only if the edge VM is not ready:
 - Pipecat hang catalog / codec negotiation on these tracks.
 - Encrypted track ciphers and `MOQ_MIRROR_URL`.
 - Automatic cutover of `voice.hikd.ai` off `alienware-gpu-worker`. That DNS change is a live routing change and needs an explicit go-ahead.
+
+## gaming-001 (primary) and Alienware (backup)
+
+- gaming-001 is the always-on GPU: Oracle Linux 10, Ryzen 9 5900XT, 2× RTX 5060 Ti 16 GB, vLLM already installed. Install `deploy/hikd-voice-gpu.service` with `GPU_ID=gaming-001`, `E2EE_ROOT_SECRET`, `MOQ_RELAY_URL=https://cdn.moq.pro/anon`, calendar env, `NUMBER_TEMPLATES`, `overlays/hikd`, and optional `CALLER_NAME_BLACKLIST_FILE` on disk (not in the repo).
+- The process preloads STT/LLM/TTS and pings them every `KEEP_WARM_MS`. systemd `Restart=always`.
+- Alienware uses the same unit with `GPU_ID=alienware`. Outbound MoQ only on both.
+- The VPS edge (`deploy/hikd-voice-edge.service` or `Dockerfile.edge`) needs the same `E2EE_ROOT_SECRET`, Telnyx keys, and `PUBLIC_MEDIA_URL` on the VPS. It rejects calls if neither GPU is warm.
+- Do not change Telnyx routing or `voice.hikd.ai` until Kyle approves the cutover.
+- Caller-name blacklist: put names in `/etc/hikd-voice/blacklist.txt` and set `CALLER_NAME_BLACKLIST_FILE`. Never commit that file.
+
+## What Kyle still needs to provide
+
+1. A VPS host (public IP) for the edge, and approval to install the unit / Docker image there.
+2. A moq.pro JWT if anon publish is later restricted (anon worked for probes).
+3. `E2EE_ROOT_SECRET` (32+ characters) to be placed in edge and GPU env only.
+4. The caller-name blacklist (file or env), supplied out of band.
+5. Explicit approval before pointing `voice.hikd.ai` and Telnyx webhooks at the VPS.

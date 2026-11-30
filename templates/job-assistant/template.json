@@ -22,8 +22,8 @@
     "caller_profile",
     "end_call"
   ],
-  "greeting": "This is {ownerShort}'s assistant. How can I help you today? I can set up a meeting, take a message, or tell you how to reach {ownerShort}.",
-  "returningGreeting": "Hi{callerFirstNameComma} thanks for calling back. This is {ownerShort}'s assistant. How can I help you today?",
+  "greeting": "Hi, this is the assistant on this line. May I have your name?",
+  "returningGreeting": "Hi{callerFirstNameComma} thanks for calling back. This is the assistant on this line. May I confirm your name?",
   "closing": "Thanks for calling. Have a good day.",
   "maxCallSeconds": 600,
   "maxTurnWords": 45,

@@ -107,7 +107,13 @@ export class CallSession {
   /** One Telnyx media payload (base64). */
   onMedia(payloadB64: string): void {
     if (this.#state === "ended") return;
-    let pcm = this.#d.codec.decode(payloadB64);
+    this.onPcm16(this.#d.codec.decode(payloadB64));
+  }
+
+  /** Inbound PCM at the telephony sample rate (MoQ path). */
+  onPcm16(pcmIn: Int16Array): void {
+    if (this.#state === "ended") return;
+    let pcm = pcmIn;
     this.#d.tap?.caller?.(pcm);
     if (this.#carry.length) {
       const joined = new Int16Array(this.#carry.length + pcm.length);

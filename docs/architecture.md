@@ -92,3 +92,26 @@ US local numbers remain about $1.00/mo each (fixed).
 - [runbook-moq-outbound.md](runbook-moq-outbound.md)
 - [benchmarks/moq-and-live-calls-2026-11-29.md](benchmarks/moq-and-live-calls-2026-11-29.md)
 - [cutover.md](cutover.md)
+
+## Two assistants and gaming-001 (29 November 2026)
+
+Primary GPU: **gaming-001**, always on, outbound MoQ only, models kept hot. Backup: **Alienware**, same outbound pattern. The edge fails over if gaming-001 heartbeats are stale or not warm, and rejects the call cleanly if neither GPU is ready.
+
+| Number | Persona | Assistant |
+|---|---|---|
+| +1 628 | Ranch Desk | B, Mastra (hikd-voice) |
+| +1 213 | Job Assistant | B, Mastra |
+| +1 661 | Meeting Watch | A, Pipecat |
+| +1 747 | Night Operator | A, Pipecat |
+
+Override with `NUMBER_FRAMEWORKS`. Both use the shared core, including name-first screening and the env-only caller-name blacklist.
+
+### E2EE coverage (see [e2ee.md](e2ee.md))
+
+- E2EE (rind): edge↔moq.pro↔GPU, and browser↔GPU when the client can run rind.
+- TLS only: Telnyx↔edge, booking HTTPS.
+- Plaintext (unavoidable): PSTN at Telnyx, and audio inside the edge and GPU so they can transcode / transcribe.
+
+### Keep-warm
+
+Preload STT, LLM and TTS at process start, then ping every `KEEP_WARM_MS` (default 30s) so the first call is not a 10.27s cold start like 747 on 29 Nov.

@@ -40,3 +40,16 @@ The local LFM3-Audio probe produced non-silent speech quickly, and an independen
 Run the unchanged scenario suite first, then hold back new phrasings for corrections, interrupted readbacks and ambiguous confirmations. Record actual tool events and receiver records. Exercise long-history compaction using separate call resources and check isolation. For the first pilot, repeat signed calls with background noise, time to first audio, and an independently transcribed reply. Count incomplete calls in the denominator. The two workflow rehearsals can run with `npm test`. Night Operator uses a loopback receiver that records the note and closes the connection before acknowledging a write. The calendar rehearsal uses a simulated receiver that awards the slot to one call and returns a conflict to the other. Verify durable records separately with a staging inbox and disposable calendar. Paid endpoints and carrier routing remain pending approval.
 
 [Per-case results and voice traces](benchmarks/local-rtx5070-2026-11-29.json) · [Named failures and tuning history](benchmarks/local-rtx5070-failures-2026-11-29.md) · [Runtime limits](limits.md)
+
+## Two assistants, gaming-001, name-first and E2EE
+
+The four numbers run to two assistants that share this core. The proposed split (override with `NUMBER_FRAMEWORKS`):
+
+- Assistant B, Mastra (`hikd-voice`): +1 628 Ranch Desk, +1 213 Job Assistant
+- Assistant A, Pipecat (`assistants/pipecat`): +1 661 Meeting Watch, +1 747 Night Operator
+
+Both book into the uc.hikd.ai calendar, take messages and call summaries, answer questions about KD, shield Kyle (no default transfer; take a message), and follow recruiter guardrails. They ask for the caller's name first and only then may say "Kyle" / "KD" if asked. A caller-name blacklist is loaded from `CALLER_NAME_BLACKLIST` or `CALLER_NAME_BLACKLIST_FILE` (never stored in the repo). Blacklisted callers get a generic office deflection, cannot book, and have their message flagged.
+
+**gaming-001** is the always-on primary GPU (Oracle Linux 10, Ryzen 9 5900XT, 2× RTX 5060 Ti 16 GB, vLLM). Models are preloaded and keep-warmed. **Alienware** is the backup. The thin VPS edge fails over or rejects cleanly if neither is warm. Both GPUs make only outbound MoQ connections.
+
+MoQ media between the edge and the GPU is encrypted with **rind** (see [e2ee.md](e2ee.md)). The PSTN/Telnyx leg cannot be E2EE. Cloudflare remains DNS and routing only; no Cloudflare compute in the live voice path on the recommended design.

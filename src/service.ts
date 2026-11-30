@@ -28,6 +28,7 @@ import { parseMediaFrame, parseWebhook, type CallEvent } from "./telnyx/events.t
 import { fill, loadTemplates, BUILTIN_TEMPLATE_DIR, pickRandom, renderInstructions, type Template } from "./templates/index.ts";
 import { admitMoqOffer } from "./transport/moq.ts";
 import { instructionVars } from "./assistant/core.ts";
+import { createScreening } from "./assistant/screening.ts";
 import { buildTools } from "./tools/index.ts";
 import { OpenAICompatibleVoice } from "./voice/openai-compatible.ts";
 
@@ -224,6 +225,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         readBookingProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
         readFeederProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
         readMessageProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
+        screening: createScreening(cfg.callerNameBlacklist),
       },
       cfg.allowedTools,
     );

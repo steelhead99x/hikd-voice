@@ -8,7 +8,8 @@
     "node": ">=22.13"
   },
   "bin": {
-    "hikd-voice": "./dist/cli.js"
+    "hikd-voice": "./dist/cli.js",
+    "hikd-voice-edge": "./dist/cli-edge.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -36,7 +37,7 @@
     ".env.example"
   ],
   "scripts": {
-    "build:wasm": "cargo build --release --target wasm32-unknown-unknown -p hikd-audio && node scripts/copy-wasm.mjs",
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown -p hikd-audio -p hikd-rind && node scripts/copy-wasm.mjs",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test test/*.test.ts",
@@ -49,7 +50,9 @@
     "prepare": "tsc -p tsconfig.build.json",
     "bench:matrix": "node --import tsx scripts/bench-matrix.ts",
     "bench:moq-relay": "node --import tsx scripts/bench-moq-relay.ts",
-    "bench:admission": "node --import tsx scripts/bench-admission.ts"
+    "bench:admission": "node --import tsx scripts/bench-admission.ts",
+    "edge": "node --import tsx src/cli-edge.ts",
+    "bench:moq-e2ee": "node --import tsx scripts/bench-moq-e2ee.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.96",

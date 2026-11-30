@@ -1,0 +1,5 @@
+# wasm32 has no OS RNG. hikd-rind provides a custom getrandom backend that
+# imports hikd_rind_host_random from the JS host. Native targets keep the
+# default getrandom backend (this flag is wasm-only).
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="custom"']

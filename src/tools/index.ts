@@ -31,6 +31,7 @@ export interface CallToolContext {
   readMessageProposal?: (turn: number, text: string, onPlayed: () => void) => void;
   readBookingProposal?: (turn: number, text: string, onPlayed: () => void) => void;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
+  screening?: { recordName(name: string): { blacklisted: boolean }; state(): { blacklisted: boolean; nameCollected: boolean }; deflectionSpeech(): string };
 }
 
 const EMAIL = z.string().trim().toLowerCase().email().max(254);
@@ -239,12 +240,17 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     }
     notes++;
     const { name, callbackNumber, reason, bestTime, priority } = callback.input;
+    const screened = name ? ctx.screening?.recordName(name) : ctx.screening?.state();
     const result = await sendNote(ctx.notes, {
       name, callbackNumber, reason, bestTime, priority, template: ctx.template.id, callerId: ctx.callerE164, at: new Date().toISOString(),
+      flagged: screened?.blacklisted || undefined,
+      flagReason: screened?.blacklisted ? "name_blacklist" : undefined,
     }, callback.operationId);
     if (result === "unknown") ctx.log?.("callback submission outcome unknown", { operationId: callback.operationId });
     const replies = {
-      accepted: `I've saved your message for ${ctx.template.ownerName}.`,
+      accepted: screened?.blacklisted
+        ? "I've saved your message for the office."
+        : `I've saved your message for ${ctx.template.ownerName}.`,
       rejected: "I couldn’t save your message. Would you like to try again?",
       unknown: "I couldn’t verify whether your message was saved.",
     };
@@ -261,6 +267,10 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         partOfDay: z.enum(["morning", "afternoon", "any"]).optional(),
       }),
       execute: async ({ day, partOfDay }, context) => {
+        if (ctx.screening?.state().blacklisted) {
+          setToolReply(context?.requestContext, ctx.screening.deflectionSpeech());
+          return fail("caller_not_eligible");
+        }
         if (solicitation) return fail("calendar_disabled_for_solicitation");
         lastSlots = [];
         if (!ctx.calendar) {
@@ -294,6 +304,11 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       description: "Prepare an offered meeting after the caller chooses a slot. The service reads it back and books it after a separate yes. Supply the exact slotId and startAt from the calendar.",
       inputSchema: bookingSchema,
       execute: async (input, context) => {
+        if (input.name) ctx.screening?.recordName(input.name);
+        if (ctx.screening?.state().blacklisted) {
+          setToolReply(context?.requestContext, ctx.screening.deflectionSpeech());
+          return fail("caller_not_eligible");
+        }
         if (!ctx.calendar) return fail("calendar_not_configured");
         if (bookings >= 2) return fail("booking_limit_reached");
         if (!lastSlots.some((s) => s.slotId === input.slotId && s.startAt === input.startAt)) return fail("time_not_offered");
@@ -308,6 +323,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       description: "Prepare a callback message when you have the name, callback number and reason. The service reads back the name and number and sends the note after a separate caller confirmation.",
       inputSchema: messageSchema,
       execute: async (input, context) => {
+        if (input.name) ctx.screening?.recordName(input.name);
         if (notes >= 3) return fail("message_limit_reached");
         let callback = ctx.callerE164;
         if (input.callbackNumber) {

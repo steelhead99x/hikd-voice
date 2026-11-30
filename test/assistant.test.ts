@@ -8,6 +8,7 @@ import {
   productionTemplateForNumber,
   resolveTemplateId,
 } from "../src/assistant/core.ts";
+import { PROPOSED_FRAMEWORK_BINDINGS, parseFrameworkBindings } from "../src/assistant/frameworks.ts";
 import { BUILTIN_TEMPLATE_DIR, loadTemplates, parseNumberBindings, renderInstructions } from "../src/templates/index.ts";
 
 test("every production line uses the shared booking core and keeps its role", () => {
@@ -33,6 +34,9 @@ test("every production line uses the shared booking core and keeps its role", ()
     assert.match(prompt, /That's one for KD directly, I can pass the question along/);
     assert.match(prompt, /Do not say \"interview/);
     assert.match(prompt, /Never say "Google,/);
+    assert.match(prompt, /Caller's name first/);
+    assert.match(prompt, /Never transfer a call/);
+    assert.match(prompt, /or "Kyle" until you have their name/);
     assert.match(prompt, /# Line role/);
     assert.match(prompt, /get_available_times/);
     assert.ok(t!.tools.includes("book_meeting"));
@@ -65,4 +69,25 @@ test("the hikd overlay sets the spoken name to KD", () => {
 test("production calendar URLs match the Telnyx assistant webhooks", () => {
   assert.equal(HIKD_CALENDAR_SLOTS_URL, "https://uc.hikd.ai/webhooks/telnyx/assistant/slots");
   assert.equal(HIKD_CALENDAR_BOOK_URL, "https://uc.hikd.ai/webhooks/telnyx/assistant/book");
+});
+
+
+test("greetings ask for the caller's name and do not speak the owner name first", () => {
+  const templates = loadTemplates();
+  for (const line of PRODUCTION_LINE_BINDINGS) {
+    const greeting = templates.get(line.templateId)!.greeting ?? "";
+    assert.match(greeting, /May I have your name/);
+    assert.doesNotMatch(greeting, /\{ownerShort\}|\{ownerName\}|Kyle|KD/);
+  }
+});
+
+test("proposed split sends 628 and 213 to Mastra and 661 and 747 to Pipecat", () => {
+  const map = parseFrameworkBindings(undefined);
+  assert.equal(map.get("+16285611999"), "mastra");
+  assert.equal(map.get("+12138741086"), "mastra");
+  assert.equal(map.get("+16615420572"), "pipecat");
+  assert.equal(map.get("+17472917012"), "pipecat");
+  assert.equal(PROPOSED_FRAMEWORK_BINDINGS.length, 4);
+  const over = parseFrameworkBindings("+16285611999=pipecat");
+  assert.equal(over.get("+16285611999"), "pipecat");
 });
