@@ -157,6 +157,15 @@ export function loadConfig(env: Env = process.env): Config {
   if (sttSampleRate !== 8000 && sttSampleRate !== 16000) throw new ConfigError("STT_SAMPLE_RATE must be 8000 or 16000");
   if (ttsFormat !== "wav" && ttsFormat !== "pcm") throw new ConfigError("TTS_FORMAT must be wav or pcm");
   const moqUrl = env.MOQ_MIRROR_URL?.trim();
+  const feederUrl = env.FEEDER_URL?.trim();
+  const feederCallers = (env.FEEDER_ALLOWED_CALLERS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+  const feederTargets = (env.FEEDER_TARGETS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+  if (feederUrl && (!feederCallers.length || feederCallers.some((caller) => !/^\+[1-9]\d{5,14}$/.test(caller)))) {
+    throw new ConfigError("FEEDER_URL requires FEEDER_ALLOWED_CALLERS with valid E.164 numbers");
+  }
+  if (feederUrl && (!feederTargets.length || feederTargets.some((target) => !/^[a-z0-9][a-z0-9_-]{0,49}$/.test(target)))) {
+    throw new ConfigError("FEEDER_URL requires FEEDER_TARGETS with valid target IDs");
+  }
   return {
     port: num(env, "PORT", 8787),
     host: env.HOST ?? "0.0.0.0",
@@ -222,7 +231,7 @@ export function loadConfig(env: Env = process.env): Config {
       defaultId: env.DEFAULT_TEMPLATE ?? "job-assistant",
     },
     allowedTools: new Set(
-      (env.ALLOWED_TOOLS ?? "get_available_times,book_meeting,take_message,area_code_info,caller_lookup,caller_profile,end_call")
+      (env.ALLOWED_TOOLS ?? "get_available_times,book_meeting,take_message,feed_once,feed_every,feed_cancel,watch_yard,area_code_info,caller_lookup,caller_profile,end_call")
         .split(",").map((s) => s.trim()).filter(Boolean),
     ),
     memory: {
@@ -245,10 +254,10 @@ export function loadConfig(env: Env = process.env): Config {
         }
       : undefined,
     numberLookup: { enabled: bool(env, "CALLER_LOOKUP_ENABLED", false), ttlHours: num(env, "CALLER_LOOKUP_TTL_HOURS", 168) },
-    feeder: env.FEEDER_URL ? {
-      url: assertSecureUrl(env.FEEDER_URL, "FEEDER_URL", allowLoopback),
-      allowedCallers: new Set((env.FEEDER_ALLOWED_CALLERS ?? "").split(",").map((caller) => caller.trim()).filter(Boolean)),
-      targets: new Set((env.FEEDER_TARGETS ?? "").split(",").map((target) => target.trim()).filter(Boolean)),
+    feeder: feederUrl ? {
+      url: assertSecureUrl(feederUrl, "FEEDER_URL", allowLoopback),
+      allowedCallers: new Set(feederCallers),
+      targets: new Set(feederTargets),
       authHeader: env.FEEDER_AUTH_HEADER || undefined,
       authValue: env.FEEDER_AUTH_VALUE || undefined,
     } : undefined,
