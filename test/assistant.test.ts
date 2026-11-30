@@ -9,6 +9,8 @@ import {
   resolveTemplateId,
 } from "../src/assistant/core.ts";
 import { PROPOSED_FRAMEWORK_BINDINGS, parseFrameworkBindings } from "../src/assistant/frameworks.ts";
+import { recruiterPrivacyReply } from "../src/assistant/recruiter.ts";
+import { callerNameFromIntroduction } from "../src/assistant/screening.ts";
 import { BUILTIN_TEMPLATE_DIR, loadTemplates, parseNumberBindings, renderInstructions } from "../src/templates/index.ts";
 
 test("every production line uses the shared booking core and keeps its role", () => {
@@ -90,4 +92,20 @@ test("proposed split sends 628 and 213 to Mastra and 661 and 747 to Pipecat", ()
   assert.equal(PROPOSED_FRAMEWORK_BINDINGS.length, 4);
   const over = parseFrameworkBindings("+16285611999=pipecat");
   assert.equal(over.get("+16285611999"), "pipecat");
+});
+test("recruiter privacy handles work-status and employer questions without blocking ordinary scheduling", () => {
+  assert.match(recruiterPrivacyReply("Is he actively looking right now?") ?? "", /directly/);
+  assert.match(recruiterPrivacyReply("Can you tell me if Dana is open to new roles?") ?? "", /directly/);
+  assert.match(recruiterPrivacyReply("Where does he work now?") ?? "", /unable to share/);
+  assert.equal(recruiterPrivacyReply("I am actively looking for a meeting time."), undefined);
+  assert.equal(recruiterPrivacyReply("Is he actively looking for the meeting link?"), undefined);
+  assert.equal(recruiterPrivacyReply("Could I schedule a time with the owner?"), undefined);
+});
+
+test("only a complete, explicit introduction uses the small first-turn budget", () => {
+  assert.equal(callerNameFromIntroduction("Hi, my name is Alex."), "Alex");
+  assert.equal(callerNameFromIntroduction("I’m Ana María."), "Ana María");
+  assert.equal(callerNameFromIntroduction("I’m calling from sales."), undefined);
+  assert.equal(callerNameFromIntroduction("I am looking for a meeting."), undefined);
+  assert.equal(callerNameFromIntroduction("My name is Alex and I need a callback."), undefined);
 });

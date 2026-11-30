@@ -10,6 +10,16 @@
     "end_call"
   ],
   "blacklistDeflection": "Thanks, I have that. I can take a message for the office. What should I pass along?",
+  "recruiterPrivacy": [
+    {
+      "pattern": "\\b(?:is|was|whether|if) (?:he|the owner|your (?:boss|client)|[a-z]+(?: [a-z]+){0,2}) (?:currently )?(?:job[- ]hunting|actively looking(?! for\\b)|(?:actively )?looking for (?:work|a (?:new )?(?:job|role|position))|open to (?:work|(?:new )?(?:roles|opportunities)))\\b",
+      "reply": "That's a question for him directly. I can pass it along."
+    },
+    {
+      "pattern": "\\b(?:where (?:does|did) (?:he|the owner|[a-z]+) work|where is (?:he|the owner|[a-z]+) (?:currently )?(?:working|employed)|who (?:does (?:he|the owner|[a-z]+) work for|is his (?:current )?employer))\\b",
+      "reply": "I'm unable to share his employer. I can pass your question along."
+    }
+  ],
   "sharedInstructionsChars": 11528,
   "personas": [
     {

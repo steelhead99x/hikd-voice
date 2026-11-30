@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { WebSocket } from "ws";
 import { loadAudioCore } from "../src/audio/core.ts";
 import { TelephonyCodec } from "../src/telnyx/codec.ts";
-import { mediaOut } from "../src/telnyx/events.ts";
+import { mediaOut, parseMediaFrame } from "../src/telnyx/events.ts";
 
 function arg(name: string, fallback: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -39,16 +39,6 @@ function loadWavPcm(path: string): { pcm: Int16Array; sampleRate: number } {
   return { pcm: mono, sampleRate: rate };
 }
 
-function redactUrl(u: string): string {
-  try {
-    const x = new URL(u);
-    if (x.searchParams.has("token")) x.searchParams.set("token", "REDACTED");
-    return x.origin + x.pathname + "?" + x.searchParams.toString();
-  } catch {
-    return "(unparseable)";
-  }
-}
-
 async function one(opts: { edge: string; to: string; framework: string; wav: string; timeoutMs: number }) {
   const token = simToken();
   const t0 = performance.now();
@@ -56,6 +46,7 @@ async function one(opts: { edge: string; to: string; framework: string; wav: str
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ to: opts.to, framework: opts.framework }),
+    signal: AbortSignal.timeout(opts.timeoutMs),
   });
   const raw = await res.text();
   if (!res.ok) throw new Error(`sim/call ${res.status} ${raw.slice(0, 80)}`);
@@ -69,19 +60,23 @@ async function one(opts: { edge: string; to: string; framework: string; wav: str
   let audioBytes = 0;
   let lastAt = 0;
   let secondAt: number | undefined;
+  let utteranceEnd: number | undefined;
   const tWs = performance.now();
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("ws open timeout")), opts.timeoutMs);
     ws.once("open", () => { clearTimeout(timer); resolve(); });
     ws.once("error", (err) => { clearTimeout(timer); reject(err); });
   });
+  const wsOpenMs = performance.now() - tWs;
   ws.on("message", (data) => {
-    const line = data.toString();
-    if (!line.includes("media") || !line.includes("payload")) return;
+    const frame = parseMediaFrame(data.toString());
+    if (frame.event !== "media") return;
+    const pcm = codec.decode(frame.payload);
+    audioBytes += pcm.byteLength;
+    if (pcm.reduce((sum, sample) => sum + sample * sample, 0) <= pcm.length * 225 ** 2) return;
     const now = performance.now();
-    audioBytes += line.length;
     if (firstAudioAt === undefined) firstAudioAt = now;
-    else if (secondAt === undefined && lastAt && now - lastAt > 350 && now > tUtt) secondAt = now;
+    else if (secondAt === undefined && utteranceEnd !== undefined && lastAt && now - lastAt > 350) secondAt = now;
     lastAt = now;
   });
   ws.send(JSON.stringify({ event: "start", start: {} }));
@@ -111,7 +106,6 @@ async function one(opts: { edge: string; to: string; framework: string; wav: str
     pcm = out;
   }
   const frame = 160; // 20 ms @ 8 kHz
-  const tUtt = performance.now();
   const sendPaced = async (slice: Int16Array) => {
     const started = performance.now();
     if (ws.readyState === ws.OPEN) ws.send(mediaOut(codec.encode(slice)));
@@ -119,6 +113,7 @@ async function one(opts: { edge: string; to: string; framework: string; wav: str
     if (wait > 1) await new Promise((r) => setTimeout(r, wait));
   };
   for (let i = 0; i < pcm.length; i += frame) await sendPaced(pcm.subarray(i, i + frame));
+  utteranceEnd = performance.now();
   const silence = new Int16Array(frame);
   for (let i = 0; i < 30; i++) await sendPaced(silence);
   const turnDeadline = performance.now() + opts.timeoutMs;
@@ -128,15 +123,15 @@ async function one(opts: { edge: string; to: string; framework: string; wav: str
   try { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ event: "stop" })); } catch { /* already */ }
   ws.close();
   return {
-    ok: firstAudioAt !== undefined,
+    ok: secondAt !== undefined,
     framework: body.framework,
     gpu: body.gpu,
     admitMs,
-    wsOpenMs: performance.now() - tWs, // not meaningful after the fact; keep admit + greeting
+    wsOpenMs,
     greetingMs,
-    turnMs: secondAt !== undefined ? secondAt - tUtt : undefined,
+    turnMs: secondAt !== undefined ? secondAt - utteranceEnd : undefined,
+    error: secondAt === undefined ? "timeout waiting for reply audio" : undefined,
     audioBytes,
-    media: redactUrl(body.mediaUrl),
   };
 }
 
@@ -144,18 +139,19 @@ async function main() {
   const edge = arg("edge", "https://vps.hikd.ai").replace(/\/$/, "");
   const wav = arg("wav", "/workspace/hikd-alex.wav");
   const timeoutMs = Number(arg("timeout", "45000"));
-  console.log(JSON.stringify({ starting: true, edge, wav }));
-  const results = [];
-  for (const [framework, to] of [["mastra", "+16285611999"], ["pipecat", "+16615420572"]] as const) {
-    const row = await one({ edge, to, framework, wav, timeoutMs }).catch((err) => ({
+  const concurrency = Number(arg("concurrency", "1"));
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) throw new Error("concurrency must be between 1 and 4 per assistant");
+  const routes = [["mastra", arg("mastra-to", "+16285611999")], ["pipecat", arg("pipecat-to", "+16615420572")]] as const;
+  console.log(JSON.stringify({ starting: true, edge, wav, callsPerAssistant: concurrency }));
+  const results = await Promise.all(routes.flatMap(([framework, to]) => Array.from({ length: concurrency }, (_, i) =>
+    one({ edge, to, framework, wav, timeoutMs }).then(row => ({ ...row, attempt: i + 1 })).catch((err) => ({
       ok: false,
       framework,
+      attempt: i + 1,
       error: err instanceof Error ? err.message : String(err),
-    }));
-    results.push(row);
-    console.log(JSON.stringify(row));
-  }
-  console.log(JSON.stringify({ done: true, results }, null, 2));
+    })),
+  )));
+  console.log(JSON.stringify({ done: true, results }));
   const failed = results.some((r) => !("ok" in r && r.ok));
   process.exit(failed ? 1 : 0);
 }

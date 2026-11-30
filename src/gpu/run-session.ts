@@ -18,11 +18,34 @@ import { buildTools } from "../tools/index.ts";
 import type { TransportSession } from "../transport/types.ts";
 import { OpenAICompatibleVoice } from "../voice/openai-compatible.ts";
 
+const greetingCaches = new WeakMap<Config, Map<string, Promise<{ pcm: Int16Array; sampleRate: number }>>>();
+
+function cachedGreeting(cfg: Config, voice: OpenAICompatibleVoice, greeting: string, speaker: string) {
+  let cache = greetingCaches.get(cfg);
+  if (!cache) greetingCaches.set(cfg, cache = new Map());
+  const key = JSON.stringify([speaker, greeting]);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  if (cache.size >= 32) cache.delete(cache.keys().next().value!);
+  const entries = cache;
+  const pending = voice.synthesizePcm(greeting, undefined, speaker).then(audio => {
+    if (!audio.pcm.length) throw new Error("Greeting TTS returned no audio");
+    if (audio.pcm.byteLength > 512 * 1024 && entries.get(key) === pending) entries.delete(key);
+    return audio;
+  }).catch(error => {
+    if (entries.get(key) === pending) entries.delete(key);
+    throw error;
+  });
+  cache.set(key, pending);
+  return pending;
+}
+
 export async function startMastraMoqSession(opts: {
   cfg: Config;
   transport: TransportSession;
   templateId?: string;
   log?: Logger;
+  onEnded?: () => void;
 }): Promise<CallSession> {
   const cfg = opts.cfg;
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: false });
@@ -47,6 +70,7 @@ export async function startMastraMoqSession(opts: {
   const vars = instructionVars({ agentName, ownerName: t.ownerName, ownerShort: t.ownerShort, maxTurnWords: t.maxTurnWords });
   let session: CallSession | undefined;
   const calendar = cfg.calendar ? new CalendarClient({ ...cfg.calendar }) : undefined;
+  const screening = createScreening(cfg.callerNameBlacklist);
   const { tools, completeConfirmation, preferredTool } = buildTools(
     {
       template: t,
@@ -60,13 +84,16 @@ export async function startMastraMoqSession(opts: {
       readBookingProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
       readFeederProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
       readMessageProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
-      screening: createScreening(cfg.callerNameBlacklist),
+      screening,
     },
     cfg.allowedTools,
   );
   const memory = createMemory(cfg);
   const agent = createCallAgent({ cfg, name: agentName, instructions: renderInstructions(t, vars, ctxLines.join("\n")), tools, memory });
   const voice = new OpenAICompatibleVoice({ listening: { ...cfg.stt, language: cfg.stt.language }, speech: { ...cfg.tts, voice: voiceName } });
+  const greeting = fill(t.greeting, { ...vars, callerFirstNameComma: "," });
+  // Templates may include a caller-name placeholder. Cache only greetings with no caller data.
+  const greetingAudio = t.greeting.includes("callerFirstName") ? undefined : () => cachedGreeting(cfg, voice, greeting, voiceName);
   session = new CallSession({
     cfg,
     core,
@@ -77,26 +104,36 @@ export async function startMastraMoqSession(opts: {
     preferredTool,
     memory: { thread, resource: thread, options: memoryOptions(t.memory, cfg) },
     providerOptions: llmProviderOptions(cfg),
+    screening,
     speaker: voiceName,
-    greeting: fill(t.greeting, { ...vars, callerFirstNameComma: "," }),
+    greeting,
+    greetingAudio,
     closing: fill(t.closing, vars),
     maxCallSeconds: Math.min(t.maxCallSeconds, cfg.security.maxCallSeconds),
     maxTurnWords: t.maxTurnWords,
-    send: () => {},
     hangup: () => {
-      void opts.transport.sendHangup("assistant_hangup");
+      void opts.transport.sendHangup("assistant_hangup").catch(() => {}).finally(() => {
+        session?.end();
+        opts.onEnded?.();
+      });
     },
     log: (level, msg, fields) => log(level, msg, { call: shortCallId(opts.transport.meta.callId), ...fields }),
-    onTurn: () => {},
+    onTurn: (timing) => log("info", "turn latency", { call: shortCallId(opts.transport.meta.callId), ...timing }),
     tap: {
       agent: (pcm) => {
-        void opts.transport.sendAudio({ pcm16: pcm, sampleRate: codec.sampleRate, timestampMs: Date.now() });
+        void opts.transport.sendAudio({ pcm16: pcm, sampleRate: codec.sampleRate, timestampMs: Date.now() }).catch(() => {
+          session?.end();
+          opts.onEnded?.();
+        });
       },
     },
   });
 
   opts.transport.onAudio((frame) => session?.onPcm16(frame.pcm16));
-  opts.transport.onEnded(() => session?.end());
+  opts.transport.onEnded(() => {
+    session?.end();
+    opts.onEnded?.();
+  });
   session.start();
   return session;
 }

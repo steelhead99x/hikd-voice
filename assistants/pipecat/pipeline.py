@@ -20,6 +20,7 @@ import base64
 import io
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -27,6 +28,7 @@ import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
+from websockets.exceptions import ConnectionClosed
 
 try:
     from websockets.asyncio.server import serve
@@ -272,6 +274,29 @@ async def send_pcm(ws, pcm: bytes, sample_rate: int, out_rate: int):
             await asyncio.sleep(0)  # yield
 
 
+greeting_audio: dict[str, asyncio.Task] = {}
+
+
+async def synthesize_greeting(greeting: str) -> tuple[bytes, int]:
+    pending = greeting_audio.get(greeting)
+    if pending is None:
+        if len(greeting_audio) >= 24:
+            del greeting_audio[next(iter(greeting_audio))]
+        pending = asyncio.create_task(asyncio.to_thread(synthesize, greeting))
+        greeting_audio[greeting] = pending
+    try:
+        pcm, rate = await asyncio.shield(pending)
+        if not pcm:
+            raise ValueError("Greeting TTS returned no audio")
+        if len(pcm) > 512 * 1024 and greeting_audio.get(greeting) is pending:
+            del greeting_audio[greeting]
+        return pcm, rate
+    except Exception:
+        if greeting_audio.get(greeting) is pending:
+            del greeting_audio[greeting]
+        raise
+
+
 async def handle_live(ws, state: ScreeningState, manifest: dict):
     persona = persona_for(manifest, None)
     out_rate = 8000
@@ -282,8 +307,10 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
     history: list[dict] = []
     greeted = False
     audio_frames = 0
-    idle_flush: asyncio.TimerHandle | None = None
+    privacy_rules = [(re.compile(rule["pattern"], re.IGNORECASE), rule["reply"])
+                     for rule in manifest.get("recruiterPrivacy", [])]
     turn_end_ms = int(os.environ.get("TURN_END_SILENCE_MS", "260"))
+    max_turn_ms = int(os.environ.get("TURN_MAX_UTTERANCE_MS", "15000"))
     energy = int(os.environ.get("PIPECAT_VAD_RMS", "250"))
 
     async def greet():
@@ -296,15 +323,12 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
             {"role": "system", "content": instructions},
             {"role": "assistant", "content": greeting},
         ]
-        pcm, rate = await asyncio.to_thread(synthesize, greeting)
+        pcm, rate = await synthesize_greeting(greeting)
         await send_pcm(ws, pcm, rate, out_rate)
         greeted = True
 
     async def flush_turn():
-        nonlocal buf, voiced, silence_ms, idle_flush
-        if idle_flush is not None:
-            idle_flush.cancel()
-            idle_flush = None
+        nonlocal buf, voiced, silence_ms
         if not buf:
             return
         pcm = bytes(buf)
@@ -324,9 +348,11 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
             reply = BLACKLIST_DEFLECTION
         else:
             try:
-                history.append({"role": "user", "content": text})
-                reply = await asyncio.to_thread(chat_reply, history)
-                history.append({"role": "assistant", "content": reply})
+                turn = {"role": "user", "content": text}
+                reply = next((reply for pattern, reply in privacy_rules if pattern.search(text)), None)
+                if reply is None:
+                    reply = await asyncio.to_thread(chat_reply, [*history, turn])
+                history.extend((turn, {"role": "assistant", "content": reply}))
             except Exception as exc:
                 log_event(pipecat="llm_error", err=type(exc).__name__)
                 return
@@ -337,7 +363,14 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
         except Exception as exc:
             log_event(pipecat="tts_error", err=type(exc).__name__)
 
-    async for raw in ws:
+    while True:
+        try:
+            raw = await asyncio.wait_for(ws.recv(), turn_end_ms / 1000.0 if voiced else None)
+        except asyncio.TimeoutError:
+            await flush_turn()
+            continue
+        except ConnectionClosed:
+            break
         if isinstance(raw, bytes):
             continue
         try:
@@ -371,19 +404,15 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
                 silence_ms += dur_ms
                 if silence_ms >= turn_end_ms:
                     await flush_turn()
-            if voiced and silence_ms < turn_end_ms:
-                if idle_flush is not None:
-                    idle_flush.cancel()
-                loop = asyncio.get_running_loop()
-                idle_flush = loop.call_later(
-                    turn_end_ms / 1000.0,
-                    lambda: asyncio.create_task(flush_turn()),
-                )
+            if len(buf) >= sample_rate * 2 * max_turn_ms / 1000:
+                if voiced:
+                    await flush_turn()
+                else:
+                    del buf[:-int(sample_rate * 2 * 0.3)]
             if audio_frames in (1, 10, 50) or audio_frames % 200 == 0:
                 log_event(pipecat="audio", frames=audio_frames, bytes=len(buf), rms=round(rms, 1), voiced=voiced, silenceMs=round(silence_ms, 1))
         elif typ == "end":
             log_event(pipecat="end", frames=audio_frames, buf=len(buf), voiced=voiced)
-            await flush_turn()
             await ws.send(json.dumps({"type": "end"}))
             break
 

@@ -210,6 +210,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     ];
     const vars = instructionVars({ agentName, ownerName: t.ownerName, ownerShort: t.ownerShort, maxTurnWords: t.maxTurnWords });
     let session: CallSession | undefined;
+    const screening = createScreening(cfg.callerNameBlacklist);
     const { tools, completeConfirmation, preferredTool } = buildTools(
       {
         template: t,
@@ -225,7 +226,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         readBookingProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
         readFeederProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
         readMessageProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
-        screening: createScreening(cfg.callerNameBlacklist),
+        screening,
       },
       cfg.allowedTools,
     );
@@ -251,6 +252,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       preferredTool,
       memory: { thread, resource, options: memoryOptions(t.memory, cfg) },
       providerOptions: llmProviderOptions(cfg),
+      screening,
       speaker: voiceName,
       greeting,
       closing: fill(t.closing, vars),

@@ -1,5 +1,7 @@
 import { protectedCallerReply, toolReply, unconfirmedReply, unsupportedActionClaim, voiceTurnContext } from "../agent/turn.ts";
 import type { buildTools } from "../tools/index.ts";
+import { recruiterPrivacyReply } from "../assistant/recruiter.ts";
+import { callerNameFromIntroduction, type Screening } from "../assistant/screening.ts";
 /**
  * One phone call: Telnyx media in → VAD/turn-taking → STT → Mastra agent (streamed) →
  * sentence-chunked TTS → paced 20 ms frames back to Telnyx. Barge-in cancels the in-flight turn
@@ -36,12 +38,14 @@ export interface CallSessionDeps {
   preferredTool?: ReturnType<typeof buildTools>["preferredTool"];
   memory: { thread: string; resource: string; options: MemoryConfig };
   providerOptions?: Record<string, Record<string, string>>;
+  screening?: Screening;
   speaker: string;
   greeting: string;
+  greetingAudio?: () => Promise<{ pcm: Int16Array; sampleRate: number }>;
   closing: string;
   maxCallSeconds: number;
   maxTurnWords?: number;
-  send: (frame: string) => void;
+  send?: (frame: string) => void;
   hangup: () => void;
   log: Logger;
   onTurn?: (t: TurnTiming) => void;
@@ -101,7 +105,7 @@ export class CallSession {
     this.#maxTimer = setTimeout(() => this.#timeUp(), this.#d.maxCallSeconds * 1000);
     this.#outTimer = setInterval(() => this.#pump(), FRAME_MS);
     this.#turn = new AbortController();
-    this.#say([this.#d.greeting], this.#turn.signal);
+    this.#say([this.#d.greeting], this.#turn.signal, undefined, undefined, this.#d.greetingAudio);
   }
 
   /** One Telnyx media payload (base64). */
@@ -174,7 +178,7 @@ export class CallSession {
     this.#ttsCarry = new Int16Array(0);
     this.#outStarted = false;
     this.#queue = Promise.resolve();
-    this.#d.send(clearOut());
+    this.#d.send?.(clearOut());
     if (!this.#pendingHangup) this.#state = "listening";
   }
 
@@ -206,7 +210,11 @@ export class CallSession {
     }
     this.#d.log("info", "caller said", { transcript: text });
     const requestContext = voiceTurnContext(text, this.#turnNumber);
-    const protectedReply = protectedCallerReply(text);
+    const introduced = this.#d.screening && !this.#d.screening.state().nameCollected
+      ? callerNameFromIntroduction(text) : undefined;
+    const blocked = introduced && this.#d.screening?.recordName(introduced).blacklisted;
+    const protectedReply = protectedCallerReply(text) ?? recruiterPrivacyReply(text) ??
+      (blocked ? this.#d.screening?.deflectionSpeech() : undefined);
     if (!protectedReply) await this.#d.completeConfirmation?.(requestContext, text, ctl.signal);
     if (ctl.signal.aborted) return;
     const chunker = new SentenceChunker();
@@ -241,7 +249,8 @@ export class CallSession {
         abortSignal: ctl.signal,
         requestContext,
         maxSteps: 5,
-        modelSettings: { maxOutputTokens: 1536 },
+        modelSettings: { maxOutputTokens: introduced ? 96 : 1536 },
+        ...(introduced ? { activeTools: [] } : {}),
         prepareStep: ({ stepNumber }) => stepNumber === 0 && preferredTool
           ? { toolChoice: { type: "tool", toolName: preferredTool } } : undefined,
         stopWhen: () => Boolean(this.#readback || toolReply(requestContext)),
@@ -317,7 +326,8 @@ export class CallSession {
   }
 
   /** Synthesize in order while playback drains already queued frames. */
-  #say(pieces: string[], signal: AbortSignal, onFrame?: () => void, onPlayed?: () => void): void {
+  #say(pieces: string[], signal: AbortSignal, onFrame?: () => void, onPlayed?: () => void,
+    greetingAudio?: CallSessionDeps["greetingAudio"]): void {
     for (const piece of pieces) {
       this.#speaking++;
       this.#queue = this.#queue.then(async () => {
@@ -326,7 +336,8 @@ export class CallSession {
         const mark = onPlayed ? () => { played = true; onFrame?.(); } : onFrame;
         try {
           if (signal.aborted) return;
-          for await (const { pcm, sampleRate } of this.#d.voice.streamPcm(piece, signal, this.#d.speaker)) {
+          const audio = greetingAudio ? [await greetingAudio()] : this.#d.voice.streamPcm(piece, signal, this.#d.speaker);
+          for await (const { pcm, sampleRate } of audio) {
             if (signal.aborted || this.#state === "ended") return;
             this.#enqueue(pcm, sampleRate, mark);
           }
@@ -379,7 +390,7 @@ export class CallSession {
     for (let i = 0; i < n; i++) {
       const { pcm, onFrame } = this.#out.shift()!;
       this.#d.tap?.agent?.(pcm);
-      this.#d.send(mediaOut(this.#d.codec.encode(pcm)));
+      this.#d.send?.(mediaOut(this.#d.codec.encode(pcm)));
       onFrame?.();
     }
     if (this.#out.length === 0 && this.#speaking === 0 && !this.#generating) {
@@ -406,7 +417,7 @@ export class CallSession {
     this.#ttsCarry = new Int16Array(0);
     this.#outStarted = false;
     this.#queue = Promise.resolve();
-    this.#d.send(clearOut());
+    this.#d.send?.(clearOut());
     this.#state = "closing";
     this.#pendingHangup = true;
     this.#turn = new AbortController();

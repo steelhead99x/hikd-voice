@@ -13,6 +13,7 @@ export function attachTelnyxMoqBridge(opts: {
   ws: WebSocket;
   codec: TelephonyCodec;
   moq: BridgedTransport;
+  onStart?: () => void;
   onClose?: () => void;
 }): { close: () => void } {
   let closed = false;
@@ -50,12 +51,14 @@ export function attachTelnyxMoqBridge(opts: {
   opts.ws.on("message", (data, isBinary) => {
     if (closed || isBinary) return;
     const f = parseMediaFrame(data.toString());
-    if (f.event === "media") {
+    if (f.event === "start") {
+      try { opts.onStart?.(); } catch { close(); }
+    } else if (f.event === "media") {
       if (f.track && f.track !== "inbound") return;
       const pcm = opts.codec.decode(f.payload);
-      void opts.moq.sendAudio({ pcm16: pcm, sampleRate: opts.codec.sampleRate, timestampMs: Date.now() });
+      void opts.moq.sendAudio({ pcm16: pcm, sampleRate: opts.codec.sampleRate, timestampMs: Date.now() }).catch(close);
     } else if (f.event === "stop" || f.event === "error") {
-      void opts.moq.sendHangup(f.event === "error" ? (f.title ?? "telnyx_error") : "telnyx_stop");
+      void opts.moq.sendHangup(f.event === "error" ? (f.title ?? "telnyx_error") : "telnyx_stop").catch(() => {});
       close();
     }
   });

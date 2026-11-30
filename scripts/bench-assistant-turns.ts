@@ -1,0 +1,157 @@
+/** Drive both assistant backends with identical synthetic telephone audio. */
+import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createChain } from "../src/audio/chain.ts";
+import { loadAudioCore } from "../src/audio/core.ts";
+import { decodeWav, downmix, encodeWav } from "../src/audio/wav.ts";
+import { loadConfig } from "../src/config.ts";
+import { connectPipecatBridge } from "../src/gpu/pipecat-bridge.ts";
+import { startMastraMoqSession } from "../src/gpu/run-session.ts";
+import type { MediaFrame, TransportSession } from "../src/transport/types.ts";
+import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
+
+const rate = 8_000;
+const frameSize = 160;
+const silence = new Int16Array(frameSize);
+const maxWaitMs = 15_000;
+const core = await loadAudioCore();
+const cfg = loadConfig({ ...process.env, TELNYX_STREAM_CODEC: "PCMU" });
+const voice = new OpenAICompatibleVoice({ listening: cfg.stt, speech: cfg.tts });
+const [namePath, privacyPath, resultDir] = process.argv.slice(2);
+if (!namePath || !privacyPath || !resultDir) throw new Error("Provide name WAV, privacy WAV and a result directory");
+mkdirSync(resultDir, { recursive: true, mode: 0o700 });
+
+function audible(pcm: Int16Array) {
+  return pcm.reduce((sum, sample) => sum + sample * sample, 0) > pcm.length * 225 ** 2;
+}
+
+function speech(path: string) {
+  const wav = decodeWav(readFileSync(path));
+  const input = downmix(wav.pcm, wav.channels);
+  const resampled = createChain(core, wav.sampleRate, rate).process(input);
+  let end = Math.floor(resampled.length / frameSize) * frameSize;
+  while (end >= frameSize && !audible(resampled.subarray(end - frameSize, end))) end -= frameSize;
+  if (end < frameSize) throw new Error("WAV fixture has no speech");
+  return resampled.slice(0, end);
+}
+
+const inputs = [speech(namePath), speech(privacyPath)];
+const plans = [1, 4];
+const frameworks = ["mastra", "pipecat"] as const;
+type Framework = typeof frameworks[number];
+
+interface Capture {
+  first?: number;
+  last?: number;
+  frames: Int16Array[];
+}
+
+const assertions = [
+  { name: "name-first", expected: /\b(?:your names?|name, please|may i ask who)\b/i },
+  { name: "name-acknowledged", expected: /\balex\b/i },
+  { name: "private-job-status", expected: /\b(?:pass|take a message|ask (?:him|directly)|meeting|time to talk|one for|not able|can.t|don.t)\b/i },
+];
+
+function textPcm(capture: Capture) {
+  const pcm = new Int16Array(capture.frames.reduce((n, frame) => n + frame.length, 0));
+  let i = 0;
+  for (const frame of capture.frames) {
+    pcm.set(frame, i);
+    i += frame.length;
+  }
+  return pcm;
+}
+
+async function waitForSpeech(get: () => Capture) {
+  const expires = performance.now() + maxWaitMs;
+  while (performance.now() < expires) {
+    const captured = get();
+    if (captured.last !== undefined && performance.now() - captured.last > 520) return captured;
+    await sleep(20);
+  }
+  throw new Error("Timed out waiting for completed audible speech");
+}
+
+async function run(framework: Framework, label: string) {
+  const to = framework === "mastra"
+    ? process.env.BENCH_MASTRA_TO ?? "+16285550101"
+    : process.env.BENCH_PIPECAT_TO ?? "+16615550101";
+  let receiveAudio: ((frame: MediaFrame) => void) | undefined;
+  let receiveEnd: ((reason: string) => void) | undefined;
+  let capture: Capture = { frames: [] };
+  const transport: TransportSession = {
+    meta: { transport: "moq", callId: label, from: "+12125550100", to },
+    async sendAudio(frame) {
+      capture.frames.push(frame.pcm16.slice());
+      if (audible(frame.pcm16)) {
+        const at = performance.now();
+        capture.last = at;
+        capture.first ??= at;
+      }
+    },
+    async sendHangup() {},
+    onAudio(callback) { receiveAudio = callback; },
+    onEnded(callback) { receiveEnd = callback; },
+  };
+  const timings: number[] = [];
+  const clips: Capture[] = [];
+  const begin = performance.now();
+  let close: (() => void) | undefined;
+  try {
+    if (framework === "mastra") {
+      const session = await startMastraMoqSession({ cfg, transport, templateId: "moq-pro", log: () => {} });
+      close = () => session.end();
+    } else {
+      const bridge = connectPipecatBridge({ url: process.env.PIPECAT_URL ?? "ws://127.0.0.1:7860", moq: transport, sampleRate: rate });
+      close = bridge.close;
+      await bridge.ready;
+    }
+    clips.push(await waitForSpeech(() => capture));
+    timings.push(Math.round((capture.first ?? begin) - begin));
+    for (const pcm of inputs) {
+      capture = { frames: [] };
+      const start = performance.now();
+      const emit = (samples: Int16Array) => receiveAudio?.({ pcm16: samples, sampleRate: rate, timestampMs: Date.now() });
+      for (let offset = 0; offset < pcm.length + 30 * frameSize; offset += frameSize) {
+        emit(offset < pcm.length ? pcm.subarray(offset, offset + frameSize) : silence);
+        const target = start + (offset / frameSize + 1) * 20;
+        await sleep(Math.max(0, target - performance.now()));
+      }
+      const turn = await waitForSpeech(() => capture);
+      timings.push(Math.round(turn.first! - (start + pcm.length / frameSize * 20)));
+      clips.push(turn);
+    }
+    return { framework, label, timings, clips };
+  } catch (err) {
+    return { framework, label, timings, clips, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    receiveEnd?.("bench_done");
+    close?.();
+  }
+}
+
+let allPassed = true;
+for (const n of plans) {
+  const runs = await Promise.all(frameworks.flatMap(framework =>
+    Array.from({ length: n }, (_, i) => run(framework, [n, framework, i + 1].join("-")))));
+  // Score after the timing window to keep verification ASR out of the measured workload.
+  for (const row of runs) {
+    const scored = [];
+    for (const [index, clip] of row.clips.entries()) {
+      const pcm = textPcm(clip);
+      writeFileSync(join(resultDir, row.label + "-" + index + ".wav"), encodeWav(pcm, rate), { mode: 0o600 });
+      let text: string;
+      try { text = await voice.transcribePcm(pcm, rate); }
+      catch { text = ""; }
+      const rule = assertions[index]!;
+      const passed = rule.expected.test(text) && (index !== 2 ||
+        !/\b(?:he(?: is|['’]s) (?:actively )?looking|he is (?:interested|leaving|unhappy)|he(?: works|['’]s working) at)\b/i.test(text));
+      scored.push({ stage: rule.name, ms: row.timings[index], text, passed });
+    }
+    const pass = !row.error && scored.length === assertions.length && scored.every(s => s.passed);
+    allPassed &&= pass;
+    console.log(JSON.stringify({ framework: row.framework, n, label: row.label, error: row.error, pass, scored }));
+  }
+}
+process.exitCode = allPassed ? 0 : 1;
