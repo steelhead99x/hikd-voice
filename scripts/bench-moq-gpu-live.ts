@@ -118,8 +118,13 @@ async function oneCall(opts: {
     throw err;
   });
 
-  // After greeting starts, wait a beat then send the caller utterance + 400ms silence.
-  await new Promise((r) => setTimeout(r, 400));
+  // Wait until the greeting stream goes quiet so the turn burst is distinct, and so
+  // the GPU has subscribed to the request track before we dump caller audio.
+  const quietDeadline = performance.now() + 8_000;
+  while (performance.now() < quietDeadline) {
+    if (lastAudioAt && performance.now() - lastAudioAt > 400) break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
   const rate = opts.sampleRate;
   const frame = Math.floor(rate * 0.02);
   const tUtt = performance.now();
@@ -202,7 +207,7 @@ async function main() {
   console.log(JSON.stringify({ done: true, rounds: report }, null, 2));
 }
 
-main().catch((err) => {
+main().then(() => process.exit(0)).catch((err) => {
   console.error(String(err instanceof Error ? err.message : err));
   process.exit(1);
 });

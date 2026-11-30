@@ -120,6 +120,18 @@ export function writeTrackPayload(track: Moq.Track.Producer, payload: Uint8Array
   group.close();
 }
 
+/** @moq/net default maxAge is 0 (latest group only). Media and burst offers must raise it. */
+export const MEDIA_SUBSCRIBE_MAX_AGE_MS = 8_000;
+export const OFFER_SUBSCRIBE_MAX_AGE_MS = 30_000;
+
+export function mediaSubscribeOptions(): { priority: number; maxAge: ReturnType<typeof Moq.Time.Milli> } {
+  return { priority: 0, maxAge: Moq.Time.Milli(MEDIA_SUBSCRIBE_MAX_AGE_MS) };
+}
+
+export function offerSubscribeOptions(): { priority: number; maxAge: ReturnType<typeof Moq.Time.Milli> } {
+  return { priority: 0, maxAge: Moq.Time.Milli(OFFER_SUBSCRIBE_MAX_AGE_MS) };
+}
+
 
 export function encodeEnvelope(message: MoqEnvelope): Uint8Array {
   let header: Record<string, unknown>;
@@ -262,7 +274,7 @@ function attachSession(
   void (async () => {
     try {
       const active = await waitForActive(remote, 15_000);
-      const sub = active.track(MEDIA_TRACK).subscribe({ priority: 0 });
+      const sub = active.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions());
       for (;;) {
         const group = await sub.recvGroup();
         if (!group) break;
@@ -377,8 +389,8 @@ export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { tim
 
     const downActive = await waitForActive(down, timeoutMs);
     const upActive = await waitForActive(upRemote, timeoutMs);
-    const downSub = downActive.track(MEDIA_TRACK).subscribe({ priority: 0 });
-    const upSub = upActive.track(MEDIA_TRACK).subscribe({ priority: 0 });
+    const downSub = downActive.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions());
+    const upSub = upActive.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions());
 
     const t0 = performance.now();
     const pingGroup = downTrack.appendGroup();
