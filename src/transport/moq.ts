@@ -7,12 +7,12 @@
  *     (`session.offer`) and stream PCM (`audio`) or hang up (`session.end`).
  *   - An in-process loopback relay for tests.
  *
- * What is still stubbed, and must stay stubbed until a live bridge is wired:
- *   - Connecting to a hosted moq.pro / MoQ relay (no MoQ client dependency here).
- *   - Codec negotiation with Pipecat, encrypted track ciphers, and PTSN bridging.
- *   - Publishing or subscribing to real MoQ tracks. Pass a `send` hook from the
- *     bridge when that work lands; do not set MOQ_MIRROR_URL, which is a separate
- *     encrypted call-mirror feature and still rejected at service startup.
+ * Hosted moq.pro media uses the outbound-only relay client in ./moq-relay.ts.
+ * The GPU opens an outbound WebSocket/WebTransport to the relay; no inbound
+ * port or Cloudflare Tunnel is required. Codec negotiation with Pipecat hang,
+ * encrypted track ciphers, and a PSTN edge bridge are still separate work.
+ * Do not set MOQ_MIRROR_URL; that encrypted call-mirror adapter is still
+ * rejected at service startup.
  */
 import { admitCall, type AdmitPolicy } from "./admit.ts";
 import type { AdmitDecision, IncomingCall, MediaFrame, TransportSession } from "./types.ts";
@@ -115,7 +115,4 @@ function hooks() {
   return state;
 }
 
-/** Hosted moq.pro track I/O. Intentionally unimplemented until a bridge client exists. */
-export function createHostedMoqTransport(): never {
-  throw new Error("Hosted moq.pro media is not wired. Use the loopback transport in tests, or pass a bridge send hook when the moq.pro client is ready.");
-}
+export { createHostedMoqTransport, connectMoqRelay, measureRelayRoundTrip } from "./moq-relay.ts";

@@ -61,6 +61,12 @@ export interface Template {
 
 export const BUILTIN_TEMPLATE_DIR = fileURLToPath(new URL("../../templates", import.meta.url));
 
+/** Built-in templates first, then overlay dirs from TEMPLATE_DIRS. */
+export function templateSearchDirs(overlayDirs: readonly string[] = []): string[] {
+  const extras = overlayDirs.map((s) => s.trim()).filter(Boolean);
+  return [BUILTIN_TEMPLATE_DIR, ...extras.filter((d) => d !== BUILTIN_TEMPLATE_DIR)];
+}
+
 const DEFAULTS: Omit<Template, "id" | "name" | "instructions" | "policies"> = {
   ownerName: "the owner",
   businessTimeZone: "America/Los_Angeles",
@@ -140,7 +146,7 @@ export function renderInstructions(t: Template, vars: Record<string, string>, ca
     maxTurnWords: vars.maxTurnWords ?? String(t.maxTurnWords),
   });
   const ownerShort = vars.ownerShort || defaults.ownerShort || t.ownerShort || t.ownerName;
-  const all: Record<string, string> = { ...defaults, ...vars, ownerShort };
+  const all: Record<string, string> = { bookingPageSpoken: "the booking page", ...defaults, ...vars, ownerShort };
   const parts = [fill(SHARED_ASSISTANT_INSTRUCTIONS, all), `# Line role\n${fill(t.instructions, all)}`];
   if (t.policies.length) parts.push(`# Owner policy\n${t.policies.map((p) => fill(p, all)).join("\n\n")}`);
   if (callerContext) {

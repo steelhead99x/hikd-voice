@@ -11,6 +11,15 @@ import {
 } from "../src/transport/moq.ts";
 import { admitTelnyxEvent, incomingFromTelnyxEvent } from "../src/transport/telnyx.ts";
 import type { AdmitPolicy } from "../src/transport/admit.ts";
+import {
+  decodeEnvelope,
+  encodeEnvelope,
+  mediaSubscribeOptions,
+  offerSubscribeOptions,
+  probeBroadcastPath,
+  relayUrlFromEnv,
+  sessionBroadcastPath,
+} from "../src/transport/moq-relay.ts";
 
 function policy(extra: Partial<AdmitPolicy> = {}): AdmitPolicy {
   const limiter = new RateLimiter(3);
@@ -87,3 +96,37 @@ test("the moq.pro loopback carries audio and hangup without a hosted relay", asy
   assert.equal(msg?.type, "session.offer");
   assert.deepEqual(pcmFromBase64(pcmToBase64(pcm)), pcm);
 });
+
+test("moq relay envelope round-trips audio, hangup, and ping", () => {
+  const pcm = new Int16Array([1, -2, 3, -4]);
+  const audio = decodeEnvelope(encodeEnvelope({ type: "audio", sampleRate: 8000, timestampMs: 42, pcm16: pcm }));
+  assert.equal(audio.type, "audio");
+  if (audio.type === "audio") {
+    assert.equal(audio.sampleRate, 8000);
+    assert.equal(audio.timestampMs, 42);
+    assert.deepEqual(Array.from(audio.pcm16), [1, -2, 3, -4]);
+  }
+  assert.deepEqual(decodeEnvelope(encodeEnvelope({ type: "end", reason: "done" })), { type: "end", reason: "done" });
+  assert.deepEqual(decodeEnvelope(encodeEnvelope({ type: "ping", t0: 1.5 })), { type: "ping", t0: 1.5 });
+  assert.throws(() => decodeEnvelope(new Uint8Array([0, 1, 2, 3, 4, 5])));
+});
+
+test("moq relay paths and URL helpers stay under hikd-voice and keep a JWT query", () => {
+  assert.equal(sessionBroadcastPath("call-1", "request"), "hikd-voice/session/call-1/request");
+  assert.equal(sessionBroadcastPath("call-1", "response"), "hikd-voice/session/call-1/response");
+  assert.equal(probeBroadcastPath("p1", "down"), "hikd-voice/probe/p1/down");
+  assert.throws(() => sessionBroadcastPath("  ", "request"));
+  const url = relayUrlFromEnv({ MOQ_RELAY_URL: "https://cdn.moq.pro/anon", MOQ_RELAY_JWT: "token-for-tests" });
+  assert.equal(url.origin, "https://cdn.moq.pro");
+  assert.equal(url.pathname, "/anon");
+  assert.equal(url.searchParams.get("jwt"), "token-for-tests");
+});
+
+test("media and offer subscriptions retain recent groups instead of latest-only", () => {
+  const media = mediaSubscribeOptions();
+  const offer = offerSubscribeOptions();
+  assert.ok(media.maxAge > 0, "maxAge 0 would drop every audio group but the last");
+  assert.ok(offer.maxAge >= media.maxAge);
+  assert.equal(media.priority, 0);
+});
+

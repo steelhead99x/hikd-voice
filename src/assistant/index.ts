@@ -12,3 +12,20 @@ export {
   productionTemplateForNumber,
   resolveTemplateId,
 } from "./core.ts";
+export {
+  BLACKLIST_DEFLECTION,
+  createScreening,
+  isBlacklistedName,
+  loadNameBlacklist,
+  normalizeCallerName,
+  parseNameBlacklistText,
+  type Screening,
+  type ScreeningState,
+} from "./screening.ts";
+export {
+  PROPOSED_FRAMEWORK_BINDINGS,
+  frameworkForNumber,
+  parseFrameworkBindings,
+  type AssistantFramework,
+} from "./frameworks.ts";
+

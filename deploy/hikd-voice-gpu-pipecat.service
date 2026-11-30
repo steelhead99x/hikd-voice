@@ -1,0 +1,21 @@
+[Unit]
+Description=hikd-voice Pipecat GPU worker (outbound MoQ to cdn.moq.pro/hikd)
+After=network-online.target hikd-voice-native-pipecat.service
+Wants=network-online.target hikd-voice-native-pipecat.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/admin/code/hikd-voice
+Environment=PATH=/home/admin/.local/node/bin:/home/admin/.local/bin:/usr/bin:/bin
+Environment=GPU_FRAMEWORK=pipecat
+Environment=PIPECAT_AGENT_URL=ws://127.0.0.1:17865/agent
+EnvironmentFile=/home/admin/.config/hikd-voice/gpu.env
+ExecStart=/home/admin/.local/node/bin/node --import tsx src/cli.ts serve
+Restart=always
+RestartSec=2
+StandardOutput=append:/home/admin/.config/hikd-voice/logs/hikd-voice-gpu-pipecat.log
+StandardError=append:/home/admin/.config/hikd-voice/logs/hikd-voice-gpu-pipecat.log
+# Outbound MoQ only. Do not open inbound voice ports.
+
+[Install]
+WantedBy=default.target
