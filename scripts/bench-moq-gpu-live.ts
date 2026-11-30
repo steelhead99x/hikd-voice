@@ -72,12 +72,13 @@ async function oneCall(opts: {
   pcm: Int16Array;
   sampleRate: number;
   timeoutMs: number;
+  offerPub: Awaited<ReturnType<typeof startTrackPublisher>>;
 }): Promise<{ ok: boolean; greetingMs?: number; turnMs?: number; error?: string; audioBytes: number }> {
   const rind = await loadRind();
   const root = rootSecret();
   const url = relayUrlFromEnv();
   const callId = `bench-${opts.framework}-${crypto.randomUUID()}`;
-  const offerPub = await startTrackPublisher({ url, path: offerBroadcastPath("gaming-001", opts.framework) });
+  const offerPub = opts.offerPub;
   const caller = await createHostedMoqTransport({
     url,
     call: { transport: "moq", callId, from: "+12125550100", to: opts.to },
@@ -114,7 +115,6 @@ async function oneCall(opts: {
     }, 20);
   }).catch((err) => {
     caller.close();
-    offerPub.close();
     throw err;
   });
 
@@ -148,7 +148,6 @@ async function oneCall(opts: {
   }
   await caller.sendHangup("bench_done").catch(() => {});
   caller.close();
-  offerPub.close();
   return {
     ok: firstAudioAt !== undefined,
     greetingMs: firstAudioAt !== undefined ? firstAudioAt - tOffer : undefined,
@@ -159,8 +158,15 @@ async function oneCall(opts: {
 
 async function runGroup(framework: AssistantFramework, to: string, n: number, pcm: Int16Array, sampleRate: number, timeoutMs: number) {
   const started = Date.now();
-  const results = await Promise.all(Array.from({ length: n }, () =>
-    oneCall({ framework, to, pcm, sampleRate, timeoutMs }).catch((err) => ({
+  const url = relayUrlFromEnv();
+  // One publisher per offers broadcast. Opening a publisher per call evicts the others.
+  const offerPub = await startTrackPublisher({ url, path: offerBroadcastPath("gaming-001", framework) });
+  try {
+  const results = await Promise.all(Array.from({ length: n }, (_, i) =>
+    (async () => {
+      if (i > 0) await new Promise((r) => setTimeout(r, 40 * i));
+      return oneCall({ framework, to, pcm, sampleRate, timeoutMs, offerPub });
+    })().catch((err) => ({
       ok: false,
       error: err instanceof Error ? err.message : String(err),
       audioBytes: 0,
@@ -179,6 +185,9 @@ async function runGroup(framework: AssistantFramework, to: string, n: number, pc
     greeting: greet.length ? { n: greet.length, p50: median(greet), p95: pct(greet, 95) } : undefined,
     turn: turn.length ? { n: turn.length, p50: median(turn), p95: pct(turn, 95) } : undefined,
   };
+  } finally {
+    offerPub.close();
+  }
 }
 
 async function main() {
