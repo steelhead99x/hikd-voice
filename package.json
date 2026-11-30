@@ -51,9 +51,9 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.96",
-    "@mastra/core": "^1.86.0",
-    "@mastra/libsql": "latest",
-    "@mastra/memory": "latest",
+    "@mastra/core": "1.86.0",
+    "@mastra/libsql": "1.32.0",
+    "@mastra/memory": "1.41.3",
     "ws": "^8.18.3",
     "zod": "^4.1.12"
   },

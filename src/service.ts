@@ -64,6 +64,7 @@ const header = (h: Record<string, string | string[] | undefined>, k: string) => 
 };
 
 export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}): VoiceService {
+  if (cfg.moqMirror) throw new Error("MOQ_MIRROR_URL requires an encrypted media adapter. This service has no mirror adapter wired.");
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: cfg.logTranscripts });
   const telnyx = opts.telnyx ?? new TelnyxClient(cfg.telnyx.apiKey, cfg.telnyx.apiBase, opts.fetch);
   const templates = loadTemplates([BUILTIN_TEMPLATE_DIR, ...cfg.templates.dirs]);
@@ -204,17 +205,21 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     ];
     const vars = { agentName, ownerName: t.ownerName, maxTurnWords: String(t.maxTurnWords) };
     let session: CallSession | undefined;
-    const tools = buildTools(
+    const { tools, completeConfirmation, preferredTool } = buildTools(
       {
         template: t,
         callerE164: caller,
         callerKey: resource,
+        log: (message, fields) => log("warn", message, { call: shortCallId(call.callControlId), ...fields }),
         calendar,
         numberLookup,
+        feeder: cfg.feeder ? { ...cfg.feeder, fetch: opts.fetch } : undefined,
         notes: cfg.notes ? { ...cfg.notes, fetch: opts.fetch } : undefined,
         profile: async () => ctxLines.join("\n"),
         endCall: () => session?.requestHangup(),
-        readBookingProposal: (turn, text, onPlayed) => session?.queueBookingReadback(turn, text, onPlayed),
+        readBookingProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
+        readFeederProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
+        readMessageProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
       },
       cfg.allowedTools,
     );
@@ -236,6 +241,8 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       codec,
       voice,
       agent,
+      completeConfirmation,
+      preferredTool,
       memory: { thread, resource, options: memoryOptions(t.memory, cfg) },
       providerOptions: llmProviderOptions(cfg),
       speaker: voiceName,

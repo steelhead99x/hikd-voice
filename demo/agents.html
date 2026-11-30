@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phone agent demo</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #15213b; background: #eef1f7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(74rem, 100%); margin: auto; padding: clamp(1.25rem, 5vw, 4rem); }
+    header { max-width: 40rem; margin-bottom: 2rem; }
+    h1 { font-size: clamp(2.5rem, 7vw, 4rem); line-height: 1.05; letter-spacing: -.05em; margin: 0 0 1rem; }
+    p { margin: 0 0 1rem; }
+    .layout { display: grid; grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr); gap: 1rem; }
+    nav { display: grid; align-content: start; gap: .6rem; }
+    button { font: inherit; padding: .8rem 1rem; border: 1px solid #b8c3d5; border-radius: .8rem; cursor: pointer; }
+    nav button { background: #fff; color: inherit; text-align: left; }
+    nav button[aria-pressed="true"] { color: white; border-color: #253c78; background: #253c78; }
+    section { background: white; padding: clamp(1rem, 4vw, 2rem); border: 1px solid #cfd7e5; border-radius: 1rem; }
+    h2 { margin: 0; font-size: 1.6rem; }
+    #purpose { color: #4d5e79; margin: .25rem 0 1.25rem; }
+    ul { padding: 0; margin: 0 0 1.25rem; list-style: none; display: grid; gap: .65rem; }
+    li { padding: .7rem .9rem; border-radius: .6rem; background: #e9effa; }
+    li:nth-child(odd) { margin-left: clamp(0rem, 4vw, 2rem); background: #f2f4f8; }
+    li strong { display: block; font-size: .83rem; color: #344d7b; }
+    #next { background: #253c78; color: white; }
+    #next:disabled { background: #e5eaf4; color: #425272; cursor: default; }
+    #reset { background: white; color: #253c78; }
+    .controls { display: flex; gap: .6rem; flex-wrap: wrap; }
+    @media (max-width: 640px) { .layout { grid-template-columns: 1fr; } nav { grid-template-columns: 1fr 1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Meet the phone agents</h1>
+    <p>Explore four real-time intelligence roles through scripted call examples.</p>
+    <p>This preview uses synthetic replies and tool results.</p>
+  </header>
+  <div class="layout">
+    <nav aria-label="Select an agent"></nav>
+    <section aria-labelledby="agent">
+      <h2 id="agent"></h2>
+      <p id="purpose"></p>
+      <ul id="transcript" aria-live="polite"></ul>
+      <div class="controls">
+        <button id="next" type="button">Play next turn</button>
+        <button id="reset" type="button">Reset example</button>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+  const examples = [
+    { name: "Job Assistant", purpose: "Finds times and prepares meetings.", turns: [
+      ["Could I meet tomorrow?", "I found two openings. Which one works for you?"],
+      ["The earlier one. Please read it back.", "The proposed time is noon tomorrow. Say yes to book it."],
+      ["Yes.", "The calendar confirmed your meeting."]
+    ]},
+    { name: "Ranch Desk", purpose: "Handles yard and feeding requests.", turns: [
+      ["Please request one feeding for the demo pen.", "I can request one feeding for the demo pen. Say yes to confirm."],
+      ["Yes.", "The feeder accepted the request."]
+    ]},
+    { name: "Night Operator", purpose: "Prepares after-hours callback notes.", turns: [
+      ["Our service is down. Please use my callback number.", "I can prepare an urgent note. What name and number should I read back?"],
+      ["Taylor Quinn, 202-555-0100.", "I have Taylor Quinn at 202-555-0100. Is that correct?"],
+      ["Yes.", "I saved the urgent callback note."]
+    ]},
+    { name: "Meeting Watch", purpose: "Collects meeting-related support requests.", turns: [
+      ["Can you help with a meeting access issue?", "I can take a callback request. What meeting are you trying to reach?"],
+      ["The afternoon planning meeting.", "What name and callback number should I use for the note?"]
+    ]}
+  ];
+  const nav = document.querySelector("nav");
+  const transcript = document.querySelector("#transcript");
+  const next = document.querySelector("#next");
+  let active;
+  let turn;
+  function select(index) {
+    active = index;
+    turn = 0;
+    document.querySelector("#agent").textContent = examples[index].name;
+    document.querySelector("#purpose").textContent = examples[index].purpose;
+    transcript.replaceChildren();
+    [...nav.children].forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
+    next.disabled = false;
+  }
+  examples.forEach((example, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = example.name;
+    button.addEventListener("click", () => select(index));
+    nav.append(button);
+  });
+  next.addEventListener("click", () => {
+    const { name, turns } = examples[active];
+    for (const [speaker, text] of [["Caller", turns[turn][0]], [name, turns[turn][1]]]) {
+      const line = document.createElement("li");
+      const label = document.createElement("strong");
+      label.textContent = speaker;
+      line.append(label, text);
+      transcript.append(line);
+    }
+    turn++;
+    next.disabled = turn === turns.length;
+  });
+  document.querySelector("#reset").addEventListener("click", () => select(active));
+  select(0);
+</script>
+</body>
+</html>

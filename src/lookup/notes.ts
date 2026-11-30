@@ -7,9 +7,10 @@ export interface HttpSink {
   fetch?: typeof fetch;
 }
 
-async function postJson(sink: HttpSink, body: unknown, timeoutMs: number): Promise<Response> {
+async function postJson(sink: HttpSink, body: unknown, timeoutMs: number, operationId?: string): Promise<Response> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (sink.authHeader && sink.authValue) headers[sink.authHeader] = sink.authValue;
+  if (operationId) headers["idempotency-key"] = operationId;
   return (sink.fetch ?? fetch)(sink.url, {
     method: "POST",
     redirect: "error",
@@ -24,15 +25,24 @@ export interface CallbackNote {
   callbackNumber: string;
   reason: string;
   bestTime?: string;
+  priority?: "normal" | "urgent";
   template: string;
   callerId?: string;
   at: string;
 }
 
-export async function sendNote(sink: HttpSink | undefined, note: CallbackNote): Promise<boolean> {
-  if (!sink) return false;
-  const res = await postJson(sink, { type: "callback_note", ...note }, 4000);
-  return res.ok;
+export type NoteSubmission = "accepted" | "rejected" | "unknown";
+
+export async function sendNote(sink: HttpSink | undefined, note: CallbackNote, operationId: string): Promise<NoteSubmission> {
+  if (!sink) return "rejected";
+  try {
+    const res = await postJson(sink, { type: "callback_note", ...note }, 4000, operationId);
+    if (res.ok) return "accepted";
+    if (res.status >= 400 && res.status < 500 && res.status !== 408) return "rejected";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 export interface Contact {

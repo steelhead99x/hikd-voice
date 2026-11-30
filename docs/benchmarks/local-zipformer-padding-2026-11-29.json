@@ -1,0 +1,128 @@
+{
+  "recognizer": "Zipformer INT8 epoch 99 avg 1 chunk 16 left 128",
+  "threads": 2,
+  "chunkMs": 40,
+  "references": "Three eSpeak NG English prompts resampled with FFmpeg to mono float PCM",
+  "runs": [
+    {
+      "trailingSilenceMs": 0,
+      "rate": 8000,
+      "prompt": "Please ask Jordan Lee to call me back about the project proposal.",
+      "text": "NORMANTIC RABON",
+      "firstPartialMs": 1411,
+      "finalFlushMs": 0,
+      "edits": 12,
+      "referenceWords": 12
+    },
+    {
+      "trailingSilenceMs": 0,
+      "rate": 8000,
+      "prompt": "Can we book a meeting next Tuesday before lunch?",
+      "text": "MEETING NEXT YOU BEFORE LU",
+      "firstPartialMs": 1415,
+      "finalFlushMs": 0,
+      "edits": 6,
+      "referenceWords": 9
+    },
+    {
+      "trailingSilenceMs": 0,
+      "rate": 8000,
+      "prompt": "I changed my mind. Please leave the calendar alone.",
+      "text": "CHANGED MY MIND CLEANLY CALENDAR",
+      "firstPartialMs": 1094,
+      "finalFlushMs": 0,
+      "edits": 5,
+      "referenceWords": 9
+    },
+    {
+      "trailingSilenceMs": 0,
+      "rate": 16000,
+      "prompt": "Please ask Jordan Lee to call me back about the project proposal.",
+      "text": "OR EAT THE MOUNTAIN A PROJECT PROPO",
+      "firstPartialMs": 1414,
+      "finalFlushMs": 0,
+      "edits": 11,
+      "referenceWords": 12
+    },
+    {
+      "trailingSilenceMs": 0,
+      "rate": 16000,
+      "prompt": "Can we book a meeting next Tuesday before lunch?",
+      "text": "WE WANT MEETING NEXT DAY BEFORE LU",
+      "firstPartialMs": 774,
+      "finalFlushMs": 0,
+      "edits": 5,
+      "referenceWords": 9
+    },
+    {
+      "trailingSilenceMs": 0,
+      "rate": 16000,
+      "prompt": "I changed my mind. Please leave the calendar alone.",
+      "text": "I CHANGED MY MIND PLEASELY FOR CALENDAR",
+      "firstPartialMs": 785,
+      "finalFlushMs": 0,
+      "edits": 4,
+      "referenceWords": 9
+    },
+    {
+      "trailingSilenceMs": 520,
+      "rate": 8000,
+      "prompt": "Please ask Jordan Lee to call me back about the project proposal.",
+      "text": "NORMANTIC RABON",
+      "firstPartialMs": 1412,
+      "finalFlushMs": 31,
+      "edits": 12,
+      "referenceWords": 12
+    },
+    {
+      "trailingSilenceMs": 520,
+      "rate": 8000,
+      "prompt": "Can we book a meeting next Tuesday before lunch?",
+      "text": "MEETING NEXT YOU BEFORE LUNCH",
+      "firstPartialMs": 1414,
+      "finalFlushMs": 27,
+      "edits": 5,
+      "referenceWords": 9
+    },
+    {
+      "trailingSilenceMs": 520,
+      "rate": 8000,
+      "prompt": "I changed my mind. Please leave the calendar alone.",
+      "text": "CHANGED MY MIND CLEANLY CALENDAR ALONE",
+      "firstPartialMs": 1094,
+      "finalFlushMs": 29,
+      "edits": 4,
+      "referenceWords": 9
+    },
+    {
+      "trailingSilenceMs": 520,
+      "rate": 16000,
+      "prompt": "Please ask Jordan Lee to call me back about the project proposal.",
+      "text": "OR EAT THE MOUNTAIN A PROJECT PROPOSE ALL",
+      "firstPartialMs": 1413,
+      "finalFlushMs": 27,
+      "edits": 12,
+      "referenceWords": 12
+    },
+    {
+      "trailingSilenceMs": 520,
+      "rate": 16000,
+      "prompt": "Can we book a meeting next Tuesday before lunch?",
+      "text": "WE WANT MEETING NEXT DAY BEFORE LUNCH",
+      "firstPartialMs": 773,
+      "finalFlushMs": 27,
+      "edits": 4,
+      "referenceWords": 9
+    },
+    {
+      "trailingSilenceMs": 520,
+      "rate": 16000,
+      "prompt": "I changed my mind. Please leave the calendar alone.",
+      "text": "I CHANGED MY MIND PLEASELY FOR CALENDAR ALONE",
+      "firstPartialMs": 773,
+      "finalFlushMs": 22,
+      "edits": 3,
+      "referenceWords": 9
+    }
+  ]
+}

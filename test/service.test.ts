@@ -43,6 +43,30 @@ const initiated = (id: string, to = DID, from = "+12125550100", eventId = crypto
 });
 const tick = () => new Promise((r) => setTimeout(r, 30));
 
+test("configured MoQ mirroring fails at startup until a publisher is wired", () => {
+  const cfg = loadConfig(baseEnv({ MOQ_MIRROR_URL: "https://relay.example.test/" }));
+  assert.throws(() => createVoiceService(cfg), /MOQ_MIRROR_URL requires an encrypted media adapter/);
+});
+
+test("signed call destinations select each built-in persona independently", async (t) => {
+  const templates = ["job-assistant", "moq-pro", "night-operator", "meeting-watch"];
+  const numbers = templates.map((_, index) => `+1202555010${index}`);
+  const run = await setup({
+    ALLOWED_NUMBERS: numbers.join(","),
+    NUMBER_TEMPLATES: templates.map((name, index) => `${numbers[index]}=${name}`).join(","),
+  });
+  t.after(() => run.svc.close());
+  const server = await run.svc.listen();
+  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/telnyx/webhook`;
+  for (const [index, name] of templates.entries()) {
+    const { raw, headers } = await run.signed(initiated(`persona-${index}`, numbers[index], `+1202555011${index}`));
+    const response = await fetch(endpoint, { method: "POST", body: raw, headers });
+    assert.equal(response.status, 200);
+    await t.waitFor(() => assert.ok(run.logs.some((line) => line.startsWith("answered ") && line.includes(`"template":"${name}"`))));
+  }
+  assert.equal(run.actions.filter(({ action }) => action === "answer").length, 4);
+});
+
 test("unsigned, tampered and replayed webhooks are rejected", async () => {
   const { svc, signed, actions } = await setup();
   const { raw, headers } = await signed(initiated("c1"));

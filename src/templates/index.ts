@@ -17,6 +17,10 @@ export const ALL_TOOLS = [
   "get_available_times",
   "book_meeting",
   "take_message",
+  "feed_once",
+  "feed_every",
+  "feed_cancel",
+  "watch_yard",
   "area_code_info",
   "caller_lookup",
   "caller_profile",
@@ -106,8 +110,9 @@ export function loadTemplates(dirs: string[] = [BUILTIN_TEMPLATE_DIR]): Map<stri
 export function parseNumberBindings(raw: string | undefined): Map<string, string> {
   const m = new Map<string, string>();
   for (const pair of (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
-    const [num, id] = pair.split("=").map((s) => s.trim());
-    if (!num || !id || !/^\+\d{6,15}$/.test(num) || !ID.test(id)) throw new Error("NUMBER_TEMPLATES must look like +15551230000=template-id");
+    const [num, id, extra] = pair.split("=").map((s) => s.trim());
+    if (extra !== undefined || !num || !id || !/^\+\d{6,15}$/.test(num) || !ID.test(id)) throw new Error("NUMBER_TEMPLATES must look like +15551230000=template-id");
+    if (m.has(num) && m.get(num) !== id) throw new Error("NUMBER_TEMPLATES assigns multiple templates to one number");
     m.set(num, id);
   }
   return m;

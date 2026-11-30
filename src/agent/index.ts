@@ -16,9 +16,10 @@ export function llmModel(cfg: Config) {
   return modelConfig(cfg.llm.openaiCompatible, "local");
 }
 
-/** Provider options for a turn. xAI reasoning effort only applies to models that accept it. */
+/** Forward an explicitly configured reasoning effort to the model provider. */
 export function llmProviderOptions(cfg: Config): Record<string, Record<string, string>> | undefined {
   if (cfg.llm.provider === "xai" && cfg.llm.xai) return { xai: { reasoningEffort: cfg.llm.xai.reasoningEffort } };
+  if (cfg.llm.reasoningEffort) return { openaiCompatible: { reasoningEffort: cfg.llm.reasoningEffort } };
   return undefined;
 }
 

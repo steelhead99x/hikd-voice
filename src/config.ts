@@ -44,6 +44,7 @@ export interface Config {
   llm: {
     provider: LlmProvider;
     openaiCompatible?: EndpointConfig;
+    reasoningEffort?: "low" | "medium" | "high";
     xai?: { apiKey: string; model: string; reasoningEffort: "low" | "medium" | "high" | "xhigh" };
   };
   agent: {
@@ -66,6 +67,7 @@ export interface Config {
   memory: { dbUrl: string; dbAuthToken?: string; hashSecret: string; embedder?: EndpointConfig; observerModel?: EndpointConfig };
   calendar?: { slotsUrl: string; bookUrl: string; authHeader?: string; authValue?: string };
   numberLookup: { enabled: boolean; ttlHours: number };
+  feeder?: { url: string; targets: Set<string>; allowedCallers: Set<string>; authHeader?: string; authValue?: string };
   notes?: { url: string; authHeader?: string; authValue?: string };
   contacts?: { url: string; authHeader?: string; authValue?: string };
   logLevel: "debug" | "info" | "warn" | "error";
@@ -136,6 +138,10 @@ export function loadConfig(env: Env = process.env): Config {
   const sampleRate = encoding === "L16" ? 16000 : 8000;
   const provider = (env.LLM_PROVIDER ?? "openai-compatible") as LlmProvider;
   if (provider !== "openai-compatible" && provider !== "xai") throw new ConfigError("LLM_PROVIDER must be openai-compatible or xai");
+  const localEffort = env.LLM_REASONING_EFFORT?.trim() || undefined;
+  if (localEffort !== undefined && localEffort !== "low" && localEffort !== "medium" && localEffort !== "high") {
+    throw new ConfigError("LLM_REASONING_EFFORT must be low, medium or high");
+  }
   const effort = (env.XAI_REASONING_EFFORT ?? "xhigh") as "low" | "medium" | "high" | "xhigh";
   if (!["low", "medium", "high", "xhigh"].includes(effort)) throw new ConfigError("XAI_REASONING_EFFORT must be low, medium, high or xhigh");
   const secret = req(env, "STREAM_TOKEN_SECRET");
@@ -184,6 +190,7 @@ export function loadConfig(env: Env = process.env): Config {
     llm: {
       provider,
       openaiCompatible: provider === "openai-compatible" ? endpoint(env, "LLM", allowLoopback) : undefined,
+      reasoningEffort: provider === "openai-compatible" ? localEffort : undefined,
       xai:
         provider === "xai"
           ? { apiKey: req(env, "XAI_API_KEY"), model: env.XAI_MODEL ?? "grok-4.7", reasoningEffort: effort }
@@ -238,6 +245,13 @@ export function loadConfig(env: Env = process.env): Config {
         }
       : undefined,
     numberLookup: { enabled: bool(env, "CALLER_LOOKUP_ENABLED", false), ttlHours: num(env, "CALLER_LOOKUP_TTL_HOURS", 168) },
+    feeder: env.FEEDER_URL ? {
+      url: assertSecureUrl(env.FEEDER_URL, "FEEDER_URL", allowLoopback),
+      allowedCallers: new Set((env.FEEDER_ALLOWED_CALLERS ?? "").split(",").map((caller) => caller.trim()).filter(Boolean)),
+      targets: new Set((env.FEEDER_TARGETS ?? "").split(",").map((target) => target.trim()).filter(Boolean)),
+      authHeader: env.FEEDER_AUTH_HEADER || undefined,
+      authValue: env.FEEDER_AUTH_VALUE || undefined,
+    } : undefined,
     notes: env.NOTES_WEBHOOK_URL
       ? { url: assertSecureUrl(env.NOTES_WEBHOOK_URL, "NOTES_WEBHOOK_URL", allowLoopback), authHeader: env.NOTES_AUTH_HEADER || undefined, authValue: env.NOTES_AUTH_VALUE || undefined }
       : undefined,

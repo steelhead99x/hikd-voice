@@ -1,13 +1,12 @@
 /**
  * Caller memory with all four Mastra memory types:
  *   1. message history     lastMessages of the current call's thread
- *   2. working memory      a resource-scoped "caller card", kept across calls
- *   3. semantic recall     vector search over the caller's earlier calls (local embeddings)
+ *   2. working memory      a resource-scoped "caller card"
+ *   3. semantic recall     vector search over messages in the resource
  *   4. observational memory background observer/reflector that compresses long histories
  *
- * Storage is LibSQL (a local file by default). The resource id is HMAC(secret, caller number),
- * so the database never holds raw caller numbers as keys and repeat callers are recognized.
- * Each call is one thread. The prune command removes threads older than the requested age.
+ * Storage is LibSQL (a local file by default). The call service assigns a fresh resource and
+ * thread to each call. The prune command removes threads older than the requested age.
  */
 import { Memory } from "@mastra/memory";
 import { LibSQLStore, LibSQLVector } from "@mastra/libsql";

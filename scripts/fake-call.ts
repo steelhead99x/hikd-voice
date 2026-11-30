@@ -16,6 +16,7 @@ import { TelephonyCodec } from "../src/telnyx/codec.ts";
 import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
 
 const destination = "+15550100100";
+const expectedTemplate = process.env.FAKE_CALL_TEMPLATE;
 const cfg = loadConfig({
   ...process.env,
   HOST: "127.0.0.1", PORT: "0", ALLOW_INSECURE_LOOPBACK: "true",
@@ -24,7 +25,8 @@ const cfg = loadConfig({
   TELNYX_VERIFY_STREAM_SIGNATURE: "false", ALLOWED_NUMBERS: destination,
   STREAM_TOKEN_SECRET: randomBytes(32).toString("hex"), MEMORY_HASH_SECRET: randomBytes(32).toString("hex"),
   MEMORY_DB_URL: "file::memory:", MEMORY_DB_AUTH_TOKEN: undefined, CALENDAR_SLOTS_URL: undefined, CALENDAR_BOOK_URL: undefined,
-  NOTES_WEBHOOK_URL: undefined, CONTACTS_LOOKUP_URL: undefined, MOQ_MIRROR_URL: undefined,
+  NOTES_WEBHOOK_URL: undefined, CONTACTS_LOOKUP_URL: undefined, MOQ_MIRROR_URL: undefined, FEEDER_URL: undefined,
+  ...(expectedTemplate ? { NUMBER_TEMPLATES: `${destination}=${expectedTemplate}` } : {}),
 });
 cfg.calendar = undefined;
 cfg.notes = undefined;
@@ -51,11 +53,15 @@ const { promise: reply, resolve: replyReceived } = Promise.withResolvers<void>()
 let lastCallerFrame: number | undefined;
 let callerTranscript = "";
 let assistantTranscript = "";
+let template: string | undefined;
 const { promise: turn, resolve: turnFinished, reject: turnFailed } = Promise.withResolvers<void>();
 const service = createVoiceService(cfg, {
   core,
   log(_level, message, fields) {
-    if (message === "session started") sessionStarted();
+    if (message === "session started") {
+      if (typeof fields?.template === "string") template = fields.template;
+      sessionStarted();
+    }
     if (typeof fields?.transcript !== "string") return;
     if (message === "caller said") callerTranscript = fields.transcript;
     if (message === "agent said") assistantTranscript = fields.transcript;
@@ -139,7 +145,12 @@ try {
   }
   await wait(turn);
   await wait(reply);
-  while (performance.now() - lastFrame < 160) await delay(40, undefined, { signal: deadline });
+  // Synthesis can finish after the first clause played, while later frames are still queued.
+  const synthesisDone = performance.now();
+  while (performance.now() - Math.max(synthesisDone, lastFrame) < 200) {
+    await delay(40, undefined, { signal: deadline });
+  }
+  if (expectedTemplate) assert.equal(template, expectedTemplate);
   assert.ok(clears > 0, "caller interruption must clear the greeting");
   assert.ok(replyOnWire !== undefined && agent.length > 0, "expected audible agent media");
   const pcm = new Int16Array(agent.length * codec.frameSamples);
@@ -148,7 +159,7 @@ try {
   const path = process.argv[2] ?? "voice-demo.wav";
   await writeFile(path, encodeWav(pcm, codec.sampleRate), { mode: 0o600 });
   console.log(JSON.stringify({
-    wav: path, replyAfterLastCallerFrameMs: Math.round(replyOnWire), frames: agent.length, clears,
+    wav: path, template, replyAfterLastCallerFrameMs: Math.round(replyOnWire), frames: agent.length, clears,
     ...(fixturePath ? { callerTranscript, assistantTranscript } : {}),
   }));
 } finally {

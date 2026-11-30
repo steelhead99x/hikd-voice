@@ -1,4 +1,5 @@
-import { voiceTurnContext } from "../tools/index.ts";
+import { protectedCallerReply, toolReply, unconfirmedReply, unsupportedActionClaim, voiceTurnContext } from "../agent/turn.ts";
+import type { buildTools } from "../tools/index.ts";
 /**
  * One phone call: Telnyx media in → VAD/turn-taking → STT → Mastra agent (streamed) →
  * sentence-chunked TTS → paced 20 ms frames back to Telnyx. Barge-in cancels the in-flight turn
@@ -31,6 +32,8 @@ export interface CallSessionDeps {
   codec: TelephonyCodec;
   voice: OpenAICompatibleVoice;
   agent: Agent;
+  completeConfirmation?: ReturnType<typeof buildTools>["completeConfirmation"];
+  preferredTool?: ReturnType<typeof buildTools>["preferredTool"];
   memory: { thread: string; resource: string; options: MemoryConfig };
   providerOptions?: Record<string, Record<string, string>>;
   speaker: string;
@@ -66,7 +69,7 @@ export class CallSession {
   #preroll: Int16Array[] = [];
   #turn?: AbortController;
   #turnNumber = 0;
-  #bookingReadback?: { text: string; onPlayed: () => void };
+  #readback?: { text: string; onPlayed: () => void };
   #out: Array<{ pcm: Int16Array; onFrame?: () => void }> = [];
   #ttsCarry = new Int16Array(0);
   #outTimer?: ReturnType<typeof setInterval>;
@@ -172,7 +175,7 @@ export class CallSession {
     this.#turn?.abort();
     const ctl = new AbortController();
     this.#turn = ctl;
-    this.#bookingReadback = undefined;
+    this.#readback = undefined;
     this.#turnNumber++;
     this.#state = "thinking";
     this.#generating = true;
@@ -195,13 +198,10 @@ export class CallSession {
       return;
     }
     this.#d.log("info", "caller said", { transcript: text });
-    const stream = await this.#d.agent.stream(text, {
-      memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
-      abortSignal: ctl.signal,
-      requestContext: voiceTurnContext(text, this.#turnNumber),
-      maxSteps: 5,
-      ...(this.#d.providerOptions ? { providerOptions: this.#d.providerOptions } : {}),
-    });
+    const requestContext = voiceTurnContext(text, this.#turnNumber);
+    const protectedReply = protectedCallerReply(text);
+    if (!protectedReply) await this.#d.completeConfirmation?.(requestContext, text, ctl.signal);
+    if (ctl.signal.aborted) return;
     const chunker = new SentenceChunker();
     let firstToken: number | undefined;
     let firstClause: number | undefined;
@@ -212,29 +212,72 @@ export class CallSession {
       firstClause ??= performance.now();
       this.#say(pieces, ctl.signal, markAudio);
     };
-    let said = "";
-    const reader = stream.textStream.getReader();
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done || ctl.signal.aborted) break;
-        firstToken ??= performance.now();
-        said += value;
-        speak(chunker.push(value));
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    if (ctl.signal.aborted) return;
-    speak(chunker.flush());
-    const readback = this.#bookingReadback;
-    if (readback) {
+    const said: string[] = [];
+    const speakReply = (text: string) => {
+      said.push(text);
+      speak([text]);
+    };
+    const reply = protectedReply ?? toolReply(requestContext);
+    const speakReadback = (readback: { text: string; onPlayed: () => void }) => {
+      said.push(readback.text);
       firstClause ??= performance.now();
       this.#say([readback.text], ctl.signal, markAudio, readback.onPlayed);
-    } else if (firstClause === undefined) {
-      speak([this.#pendingHangup ? this.#d.closing : "I couldn’t confirm the result. Is there anything else I can help with?"]);
+    };
+    if (reply) {
+      speakReply(reply);
+    } else if (this.#readback) {
+      speakReadback(this.#readback);
+    } else {
+      const preferredTool = this.#d.preferredTool?.(text);
+      const stream = await this.#d.agent.stream(text, {
+        memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
+        abortSignal: ctl.signal,
+        requestContext,
+        maxSteps: 5,
+        prepareStep: ({ stepNumber }) => stepNumber === 0 && preferredTool
+          ? { toolChoice: { type: "tool", toolName: preferredTool } } : undefined,
+        stopWhen: () => Boolean(this.#readback || toolReply(requestContext)),
+        ...(this.#d.providerOptions ? { providerOptions: this.#d.providerOptions } : {}),
+      });
+      let suppressedClaim = false;
+      let generated = "";
+      const speakGenerated = (parts: string[]) => {
+        if (suppressedClaim || this.#readback || toolReply(requestContext)) return;
+        for (const part of parts) {
+          generated = (generated + " " + part).slice(-600);
+          if (unsupportedActionClaim(generated)) {
+            suppressedClaim = true;
+            break;
+          }
+          speakReply(part);
+        }
+      };
+      const reader = stream.textStream.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done || ctl.signal.aborted) break;
+          firstToken ??= performance.now();
+          speakGenerated(chunker.push(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (ctl.signal.aborted) return;
+      const readback = this.#readback;
+      const result = toolReply(requestContext);
+      if (readback) {
+        speakReadback(readback);
+      } else if (result) {
+        speakReply(result);
+      } else {
+        speakGenerated(chunker.flush());
+      }
     }
-    this.#d.log("info", "agent said", { transcript: said });
+    if (firstClause === undefined) {
+      speakReply(this.#pendingHangup ? this.#d.closing : unconfirmedReply);
+    }
+    this.#d.log("info", "agent said", { transcript: said.join(" ") });
     await this.#queue;
     if (ctl.signal.aborted) return;
     const finish = () => this.#d.onTurn?.({
@@ -253,8 +296,8 @@ export class CallSession {
     }
   }
 
-  queueBookingReadback(turn: number, text: string, onPlayed: () => void): void {
-    if (turn === this.#turnNumber && !this.#turn?.signal.aborted) this.#bookingReadback = { text, onPlayed };
+  queueConfirmationReadback(turn: number, text: string, onPlayed: () => void): void {
+    if (turn === this.#turnNumber && !this.#turn?.signal.aborted) this.#readback = { text, onPlayed };
   }
 
   /** Synthesize in order while playback drains already queued frames. */

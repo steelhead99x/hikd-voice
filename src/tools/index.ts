@@ -4,11 +4,13 @@
  * tools a template allowlists (intersected with ALLOWED_TOOLS) exist for that call at all. Nothing
  * here runs commands, fetches caller-supplied URLs or reads files.
  */
-import { RequestContext } from "@mastra/core/request-context";
+import type { RequestContext } from "@mastra/core/request-context";
+import { consumeBookingConfirmation, setToolReply, turnNumber } from "../agent/turn.ts";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { describeSlot, type CalendarClient, type Slot } from "../calendar/client.ts";
 import { areaCodeInfo, normalizeNanp } from "../lookup/area-code.ts";
+import { requestFeeder, type FeederAction } from "../lookup/feeder.ts";
 import { sendNote, type HttpSink } from "../lookup/notes.ts";
 import type { TelnyxNumberLookup } from "../lookup/telnyx-lookup.ts";
 import type { Template, ToolName } from "../templates/index.ts";
@@ -20,26 +22,48 @@ export interface CallToolContext {
   calendar?: CalendarClient;
   numberLookup?: TelnyxNumberLookup;
   notes?: HttpSink;
+  feeder?: HttpSink & { targets: ReadonlySet<string>; allowedCallers: ReadonlySet<string> };
   /** Private profile text assembled at call start (memory + contacts). */
   profile: () => Promise<string>;
   /** Ask the session to hang up after the current utterance finishes playing. */
   endCall: (reason: string) => void;
+  readFeederProposal?: (turn: number, text: string, onPlayed: () => void) => void;
+  readMessageProposal?: (turn: number, text: string, onPlayed: () => void) => void;
   readBookingProposal?: (turn: number, text: string, onPlayed: () => void) => void;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
-const BOOKING_TURN = "hikdBookingTurn";
-const BOOKING_CONFIRMATION = "hikdBookingConfirmation";
-
-/** Authorization comes from the caller's turn, never from model-supplied tool arguments. */
-export function voiceTurnContext(transcript: string, turnNumber: number): RequestContext {
-  const context = new RequestContext();
-  context.set(BOOKING_TURN, turnNumber);
-  context.set(BOOKING_CONFIRMATION, /^yes[.!]?$/i.test(transcript.trim()));
-  return context;
-}
-
 const EMAIL = z.string().trim().toLowerCase().email().max(254);
+const bookingSchema = z.object({
+  slotId: z.number().int(),
+  startAt: z.number().int(),
+  name: z.string().trim().min(1).max(100),
+  email: EMAIL,
+  topic: z.string().trim().min(1).max(200),
+  notes: z.string().trim().max(500).optional(),
+});
+const messageSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  callbackNumber: z.string().trim().max(32).optional().describe("Leave empty only if the caller explicitly chooses their incoming number."),
+  reason: z.string().trim().min(1).max(500),
+  bestTime: z.string().trim().max(100).optional(),
+  priority: z.enum(["normal", "urgent"]).optional(),
+});
+type Booking = z.output<typeof bookingSchema>;
+type CallbackMessage = z.output<typeof messageSchema> & { callbackNumber: string };
+type Proposal<T> = { input: T; turn: number; played: boolean };
+type WriteProposal<T> = Proposal<T> & { operationId: string };
+
+function isCallbackConfirmation(text: string, note: CallbackMessage): boolean {
+  const normalized = text.toLowerCase().replaceAll("’", "'").trim();
+  const [first = "", ...rest] = normalized.split(/[.!?]+/).map((part) => part.trim()).filter(Boolean);
+  if (rest.some((part) => !/^(?:(?:please|go ahead and) )?(?:save|leave|send) (?:the|that|this) (?:message|note)$|^go ahead and save that$/.test(part))) return false;
+  if (/^(?:yes(?:,? that is my name and number)?|that's right(?:,? both the name and number are correct)?|that's correct|correct)$/.test(first)) return true;
+  const match = /^(.+) and (\+?[\d ()-]+) are both correct$/.exec(first);
+  if (!match || match[1] !== note.name.toLowerCase()) return false;
+  const digits = match[2]!.replace(/[^\d+]/g, "");
+  return (digits.startsWith("+") ? digits : normalizeNanp(digits)) === note.callbackNumber;
+}
 
 function fail(reason: string) {
   return { ok: false as const, reason };
@@ -48,9 +72,170 @@ function fail(reason: string) {
 export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   const callerTz = ctx.callerE164 ? areaCodeInfo(ctx.callerE164)?.timeZone : undefined;
   let lastSlots: Slot[] = [];
-  let proposal: { fields: string; turn: number; played: boolean } | undefined;
+  let proposal: WriteProposal<Booking> | undefined;
+  let message: WriteProposal<CallbackMessage> | undefined;
+  let feeder: Proposal<Exclude<FeederAction, { action: "watch_yard" }>> | undefined;
+  let feederAttempts = 0;
+  const hasPendingTurn = (turn: number) => [proposal, message, feeder].some((pending) => pending?.turn === turn);
+  const targetSchema = z.string().trim().min(1).max(50).regex(/^[a-z0-9][a-z0-9_-]*$/i);
+  function feederAccess() {
+    if (!ctx.feeder) return fail("feeder_not_configured");
+    if (!ctx.callerE164 || !ctx.feeder.allowedCallers.has(ctx.callerE164)) return fail("feeder_caller_not_allowed");
+    return { ok: true as const, sink: ctx.feeder };
+  }
+  function prepareFeeder(
+    input: NonNullable<typeof feeder>["input"],
+    requestContext?: RequestContext,
+    signal?: AbortSignal,
+  ) {
+    const access = feederAccess();
+    if (!access.ok) return access;
+    if (feederAttempts >= 3) return fail("feeder_limit_reached");
+    if (!access.sink.targets.has(input.target)) return fail("unknown_feed_target");
+    const turn = turnNumber(requestContext);
+    if (turn === undefined || signal?.aborted || !ctx.readFeederProposal) return fail("need_explicit_confirmation");
+    if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
+    const label = input.target.replaceAll(/[_-]/g, " ");
+    const action = input.action === "feed_once" ? `feed ${label} once`
+      : input.action === "feed_cancel" ? `cancel scheduled feeding for ${label}`
+      : `schedule feeding for ${label} every ${input.intervalMinutes} minutes`;
+    const pending = { input, turn, played: false };
+    feeder = pending;
+    ctx.readFeederProposal(turn, `I can request to ${action}. Say yes to confirm.`, () => { pending.played = true; });
+    return { ok: true as const, status: "awaiting_confirmation" };
+  }
   let bookings = 0;
   let notes = 0;
+  let attendeeName: string | undefined;
+  let attendeeEmail: string | undefined;
+  let solicitation = false;
+  let warned = false;
+  const canUse = (name: ToolName) => ctx.template.tools.includes(name) && allowed.has(name);
+
+  function preferredTool(transcript: string): "get_available_times" | undefined {
+    if (!canUse("get_available_times") || solicitation ||
+        /\b(?:no|never|don['’]t|do not|skip|already checked|changed my mind)\b/i.test(transcript)) return;
+    if (/\b(?:check|look|find|see)\b[^.!?]*\b(?:calendar|availability|openings?|open times?)\b/i.test(transcript)) {
+      return "get_available_times";
+    }
+    if (/\b(?:can|could|would|please)\b[^.!?]*\b(?:meet(?:ing)?|appointment|speak with)\b/i.test(transcript) &&
+        /\b(?:today|tomorrow|next week|next month)\b/i.test(transcript)) return "get_available_times";
+    return undefined;
+  }
+
+  function queueBooking(input: Booking, turn: number) {
+    if (!ctx.readBookingProposal) return fail("booking_readback_unavailable");
+    if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
+    const say = describeSlot(input, callerTz, ctx.template.businessTimeZone);
+    const pending = { input, turn, played: false, operationId: crypto.randomUUID() };
+    proposal = pending;
+    ctx.readBookingProposal(
+      turn,
+      `For ${input.name}, the meeting is ${say}. Your email is ${input.email.replace("@", " at ").replaceAll(".", " dot ")}. Say yes if these details are correct.`,
+      () => { pending.played = true; },
+    );
+    return { ok: true as const, status: "awaiting_confirmation", say };
+  }
+
+  async function commitBooking({ input, operationId }: WriteProposal<Booking>, requestContext?: RequestContext) {
+    if (!ctx.calendar) return;
+    bookings++;
+    try {
+      const r = await ctx.calendar.book({
+        slotId: input.slotId,
+        startAt: input.startAt,
+        name: input.name,
+        email: input.email,
+        phone: ctx.callerE164 ?? "unknown",
+        topic: input.topic,
+        notes: input.notes,
+      }, operationId);
+      if (!r.ok) {
+        setToolReply(requestContext, r.error === "unavailable"
+          ? "That time was just taken. Would you like me to check for another opening?"
+          : "I couldn’t complete the booking. Would you like me to take a message?");
+        return;
+      }
+      const slot = { slotId: input.slotId, startAt: r.startAt ?? input.startAt };
+      const say = describeSlot(slot, callerTz, ctx.template.businessTimeZone);
+      setToolReply(requestContext, `I've booked your meeting for ${say}.`);
+    } catch {
+      ctx.log?.("calendar submission outcome unknown", { operationId });
+      setToolReply(requestContext, "I couldn’t verify whether the booking went through. Would you like me to take a message?");
+    }
+  }
+
+  async function completeConfirmation(requestContext: RequestContext, transcript: string, signal: AbortSignal): Promise<void> {
+    const turn = turnNumber(requestContext);
+    if (turn === undefined || signal.aborted) return;
+    const booking = proposal;
+    const callback = message;
+    const pendingFeeder = feeder;
+    proposal = undefined;
+    message = undefined;
+    feeder = undefined;
+    if (pendingFeeder?.played && pendingFeeder.turn + 1 === turn && ctx.feeder &&
+        consumeBookingConfirmation(requestContext)) {
+      feederAttempts++;
+      const accepted = await requestFeeder(ctx.feeder, pendingFeeder.input, signal);
+      setToolReply(requestContext, accepted ? "The feeder accepted the request." : "I couldn’t confirm the feeder request.");
+      return;
+    }
+    if (booking?.played && booking.turn + 1 === turn && consumeBookingConfirmation(requestContext)) {
+      await commitBooking(booking, requestContext);
+      return;
+    }
+    if (!callback?.played || callback.turn + 1 !== turn || !isCallbackConfirmation(transcript, callback.input)) {
+      if (canUse("book_meeting") && /\b(?:i(?:['’]m| am) selling|i (?:want|would like) to sell|limited[- ]time offer|sales pitch)\b/i.test(transcript)) {
+        solicitation = true;
+      }
+      if (solicitation && /\b(?:selling|offer|pitch|book|reserve|schedule|calendar|slot)\b/i.test(transcript)) {
+        setToolReply(requestContext, "I can take a short message for the owner.");
+        return;
+      }
+      const directInsult = /\b(?:you(?:['’]re| are) (?:still |really )?(?:useless|stupid|an idiot|a moron)|(?:you are|you['’]re) incompetent)\b|,\s*(?:idiot|moron)[.!]?$/i;
+      if (canUse("end_call") && directInsult.test(transcript)) {
+        if (warned) {
+          ctx.endCall("abusive");
+          setToolReply(requestContext, "I’m ending the call now. Goodbye.");
+        } else {
+          warned = true;
+          setToolReply(requestContext, "I can help if we keep the call respectful.");
+        }
+        return;
+      }
+      const email = transcript.match(/\b[\w.+-]+(?:@| at )[\w.-]+(?:\.| dot )[a-z]{2,}\b/i)?.[0];
+      const checkedEmail = EMAIL.safeParse(email?.replace(/ at /i, "@").replace(/ dot /ig, "."));
+      if (checkedEmail.success) attendeeEmail = checkedEmail.data;
+      const introduction = transcript.replace(/^(?:(?:hi|hello|hey),?\s+)?(?:this is|i['’]m|i am|my name is) +/i, "");
+      const name = /^(\p{Lu}[\p{L}'’.-]+(?: +\p{Lu}[\p{L}'’.-]+){1,3}?)(?= from | here\b| calling\b|[.,]|$)/u.exec(introduction)?.[1];
+      if (name) attendeeName = name;
+      if (canUse("book_meeting") && attendeeEmail && attendeeName && bookings < 2 &&
+          !/\b(?:no|never|don['’]t|do not|changed my mind)\b/i.test(transcript) &&
+          /\b(?:choose|prefer|take|go with|works?)\b/i.test(transcript)) {
+        const order = /\b(earlier|first|second|later|last)\b[^.!?]*\b(?:time|opening|slot)\b/i.exec(transcript)?.[1]?.toLowerCase();
+        const slot = order === "earlier" || order === "first" ? lastSlots[0]
+          : order === "second" ? lastSlots[1]
+          : order === "later" || order === "last" ? lastSlots.at(-1) : undefined;
+        if (slot && !booking && !pendingFeeder) {
+          queueBooking({ slotId: slot.slotId, startAt: slot.startAt, name: attendeeName, email: attendeeEmail, topic: "Meeting" }, turn);
+        }
+      }
+      return;
+    }
+    notes++;
+    const { name, callbackNumber, reason, bestTime, priority } = callback.input;
+    const result = await sendNote(ctx.notes, {
+      name, callbackNumber, reason, bestTime, priority, template: ctx.template.id, callerId: ctx.callerE164, at: new Date().toISOString(),
+    }, callback.operationId);
+    if (result === "unknown") ctx.log?.("callback submission outcome unknown", { operationId: callback.operationId });
+    const replies = {
+      accepted: `I've saved your message for ${ctx.template.ownerName}.`,
+      rejected: "I couldn’t save your message. Would you like to try again?",
+      unknown: "I couldn’t verify whether your message was saved.",
+    };
+    setToolReply(requestContext, replies[result]);
+  }
 
   const all = {
     get_available_times: createTool({
@@ -61,21 +246,30 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         day: z.string().max(40).optional().describe("Optional preference like 'tomorrow', 'Tuesday' or 'next week'."),
         partOfDay: z.enum(["morning", "afternoon", "any"]).optional(),
       }),
-      execute: async ({ day, partOfDay }) => {
-        if (!ctx.calendar) return fail("calendar_not_configured");
+      execute: async ({ day, partOfDay }, context) => {
+        if (solicitation) return fail("calendar_disabled_for_solicitation");
+        lastSlots = [];
+        if (!ctx.calendar) {
+          setToolReply(context?.requestContext, "I can’t access the calendar right now. I can take a message instead.");
+          return fail("calendar_not_configured");
+        }
         try {
           const { slots } = await ctx.calendar.slots();
 
           const tz = callerTz ?? ctx.template.businessTimeZone;
           const filtered = slots.filter((s) => matchesPreference(s, tz, day, partOfDay));
-          const pick = (filtered.length ? filtered : slots).slice(0, 6);
+          const pick = [...(filtered.length ? filtered : slots)].sort((a, b) => a.startAt - b.startAt).slice(0, 3);
           lastSlots = pick;
+          const times = pick.map((s) => ({ slotId: s.slotId, startAt: s.startAt, say: describeSlot(s, callerTz, ctx.template.businessTimeZone) }));
+          setToolReply(context?.requestContext, !times.length ? "I don’t see any open times. Would you like to leave a message?"
+            : `I have ${times.map(({ say }) => say).join(" or ")}. Which opening works for you?`);
           return {
             ok: true as const,
             matchedPreference: filtered.length > 0,
-            times: pick.map((s) => ({ slotId: s.slotId, startAt: s.startAt, say: describeSlot(s, callerTz, ctx.template.businessTimeZone) })),
+            times,
           };
         } catch {
+          setToolReply(context?.requestContext, "I can’t access the calendar right now. I can take a message instead.");
           return fail("calendar_unavailable");
         }
       },
@@ -83,73 +277,23 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
 
     book_meeting: createTool({
       id: "book_meeting",
-      description:
-        "Use confirmedWithCaller=false to propose an offered meeting. The service reads the details aloud. After the caller says yes on the next turn, call again with the exact same details and confirmedWithCaller=true.",
-      inputSchema: z.object({
-        slotId: z.number().int(),
-        startAt: z.number().int(),
-        name: z.string().trim().min(1).max(100),
-        email: EMAIL,
-        topic: z.string().trim().min(1).max(200),
-        notes: z.string().trim().max(500).optional(),
-        confirmedWithCaller: z.boolean(),
-      }),
+      description: "Prepare an offered meeting after the caller chooses a slot. The service reads it back and books it after a separate yes. Supply the exact slotId and startAt from the calendar.",
+      inputSchema: bookingSchema,
       execute: async (input, context) => {
         if (!ctx.calendar) return fail("calendar_not_configured");
         if (bookings >= 2) return fail("booking_limit_reached");
         if (!lastSlots.some((s) => s.slotId === input.slotId && s.startAt === input.startAt)) return fail("time_not_offered");
-        const turn = context?.requestContext?.get(BOOKING_TURN);
-        if (typeof turn !== "number" || context?.abortSignal?.aborted) return fail("need_explicit_confirmation");
-        const fields = JSON.stringify([input.slotId, input.startAt, input.name, input.email, input.topic, input.notes ?? ""]);
-        if (!input.confirmedWithCaller) {
-          if (!ctx.readBookingProposal) return fail("booking_readback_unavailable");
-          const slot = { slotId: input.slotId, startAt: input.startAt };
-          const say = describeSlot(slot, callerTz, ctx.template.businessTimeZone);
-          const pending = { fields, turn, played: false };
-          proposal = pending;
-          ctx.readBookingProposal(
-            turn,
-            `For ${input.name}, the meeting is ${say}. Your email is ${input.email.replace("@", " at ").replaceAll(".", " dot ")}. Say yes if these details are correct.`,
-            () => { pending.played = true; },
-          );
-          return { ok: true as const, status: "awaiting_confirmation", say };
-        }
-        if (!proposal?.played || proposal.turn + 1 !== turn || proposal.fields !== fields ||
-            context?.requestContext?.get(BOOKING_CONFIRMATION) !== true) {
-          return fail("need_explicit_confirmation");
-        }
-        proposal = undefined;
-        context.requestContext.set(BOOKING_CONFIRMATION, false);
-        bookings++;
-        try {
-          const r = await ctx.calendar.book({
-            slotId: input.slotId,
-            startAt: input.startAt,
-            name: input.name,
-            email: input.email,
-            phone: ctx.callerE164 ?? "unknown",
-            topic: input.topic,
-            notes: input.notes,
-          });
-          if (!r.ok) return fail(r.error === "unavailable" ? "time_just_taken" : "booking_failed");
-          const slot = { slotId: input.slotId, startAt: r.startAt ?? input.startAt };
-          return { ok: true as const, say: describeSlot(slot, callerTz, ctx.template.businessTimeZone), confirmationEmailSent: r.emailSent ?? false };
-        } catch {
-          return fail("calendar_unavailable");
-        }
+        const turn = turnNumber(context?.requestContext);
+        if (turn === undefined || context?.abortSignal?.aborted) return fail("need_explicit_confirmation");
+        return queueBooking(input, turn);
       },
     }),
 
     take_message: createTool({
       id: "take_message",
-      description: "Save a callback note for the owner. Call this as soon as the caller confirms the name and callback number; do not ask twice.",
-      inputSchema: z.object({
-        name: z.string().trim().min(1).max(100),
-        callbackNumber: z.string().trim().max(32).optional().describe("Leave empty to use the number they're calling from."),
-        reason: z.string().trim().min(1).max(500),
-        bestTime: z.string().trim().max(100).optional(),
-      }),
-      execute: async (input) => {
+      description: "Prepare a callback message when you have the name, callback number and reason. The service reads back the name and number and sends the note after a separate caller confirmation.",
+      inputSchema: messageSchema,
+      execute: async (input, context) => {
         if (notes >= 3) return fail("message_limit_reached");
         let callback = ctx.callerE164;
         if (input.callbackNumber) {
@@ -159,21 +303,45 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
           else return fail("need_callback_number");
         }
         if (!callback || !/^\+[1-9]\d{5,14}$/.test(callback)) return fail("need_callback_number");
-        notes++;
-        try {
-          const sent = await sendNote(ctx.notes, {
-            name: input.name,
-            callbackNumber: callback,
-            reason: input.reason,
-            bestTime: input.bestTime,
-            template: ctx.template.id,
-            callerId: ctx.callerE164,
-            at: new Date().toISOString(),
-          });
-          return sent ? { ok: true as const, delivered: true } : fail("message_delivery_failed");
-        } catch {
-          return fail("message_delivery_failed");
-        }
+        const turn = turnNumber(context?.requestContext);
+        if (turn === undefined || context?.abortSignal?.aborted || !ctx.readMessageProposal) return fail("need_explicit_confirmation");
+        if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
+        const pending = { input: { ...input, callbackNumber: callback }, turn, played: false, operationId: crypto.randomUUID() };
+        message = pending;
+        const spokenNumber = callback.startsWith("+1") && callback.length === 12 ? callback.slice(2) : callback.slice(1);
+        ctx.readMessageProposal(turn, `I have ${input.name} at ${spokenNumber.split("").join(" ")}. Is that correct?`, () => { pending.played = true; });
+        return { ok: true as const, status: "awaiting_confirmation" };
+      },
+    }),
+
+    feed_once: createTool({
+      id: "feed_once",
+      description: "Prepare one feeding for the specified target; the caller must confirm the readback.",
+      inputSchema: z.object({ target: targetSchema }),
+      execute: async ({ target }, context) => prepareFeeder({ action: "feed_once", target }, context?.requestContext, context?.abortSignal),
+    }),
+    feed_every: createTool({
+      id: "feed_every",
+      description: "Prepare a recurring feeding request. The feeder applies its own schedule and quiet-hour rules.",
+      inputSchema: z.object({ target: targetSchema, intervalMinutes: z.number().int().min(60).max(1440) }),
+      execute: async ({ target, intervalMinutes }, context) => prepareFeeder({ action: "feed_every", target, intervalMinutes }, context?.requestContext, context?.abortSignal),
+    }),
+    feed_cancel: createTool({
+      id: "feed_cancel",
+      description: "Prepare cancellation of scheduled feeding for one target.",
+      inputSchema: z.object({ target: targetSchema }),
+      execute: async ({ target }, context) => prepareFeeder({ action: "feed_cancel", target }, context?.requestContext, context?.abortSignal),
+    }),
+    watch_yard: createTool({
+      id: "watch_yard",
+      description: "Ask the configured feeder whether the yard view is available.",
+      inputSchema: z.object({}),
+      execute: async (_input, context) => {
+        const access = feederAccess();
+        if (!access.ok) return access;
+        const available = await requestFeeder(access.sink, { action: "watch_yard" }, context?.abortSignal);
+        setToolReply(context?.requestContext, available ? "The yard view is available." : "I couldn’t confirm the yard view.");
+        return { ok: available };
       },
     }),
 
@@ -224,7 +392,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   for (const name of ctx.template.tools) {
     if (allowed.has(name)) (out as Record<string, unknown>)[name] = all[name];
   }
-  return out;
+  return { tools: out, completeConfirmation, preferredTool };
 }
 
 function matchesPreference(s: Slot, tz: string, day?: string, part?: "morning" | "afternoon" | "any"): boolean {

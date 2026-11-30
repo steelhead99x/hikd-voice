@@ -17,7 +17,7 @@ caller ─▶ Telnyx ─▶ POST /telnyx/webhook ─▶ answer + media stream
 ## What it does
 - Answers as a polite, brief receptionist defined by a **template** (persona, voices, tools, memory).
 - Books meetings on a calendar service and takes callback notes (name, number, reason, best time).
-- Recognizes repeat callers with all four Mastra memory types, keyed by a hash of the caller's number.
+- Supports Mastra message history, working memory, semantic recall, and observational memory for the call session.
 - Picks a **random voice per call** from the template's pool, consistent for the whole call.
 - Streams: LLM tokens are cut into speakable clauses and synthesized while the model keeps writing;
   the caller can interrupt (barge-in) at any time.
@@ -63,10 +63,40 @@ then bind a number: `NUMBER_TEMPLATES=+15550001111=<new-id>` (or set `DEFAULT_TE
 in `TEMPLATE_DIRS`. Its `template.json` merges over the public one, its `instructions.md`
 replaces it, and its `policy.md` is appended. See `policies/example.md`.
 
+## Built-in phone agents
+
+Set `NUMBER_TEMPLATES` to bind approved destination numbers to these template IDs.
+Several numbers can use different templates in the same service.
+
+| Template | Role |
+| --- | --- |
+| `job-assistant` | Scheduling and callback notes |
+| `moq-pro` | Ranch callback notes and opt-in feeder operations |
+| `night-operator` | After-hours notes with an optional urgent priority |
+| `meeting-watch` | Meeting support intake and callbacks |
+
+Open [the scripted four-agent preview](demo/agents.html) in a browser to try the
+real-time intelligence roles with synthetic calls and tool results.
+
+[Product architecture, evidence and pilot acceptance tests](docs/product-architecture.md).
+
+The ranch template can use an HTTPS `FEEDER_URL` when the operator adds its tools
+to `ALLOWED_TOOLS`. All feeder operations, including yard availability, require an
+incoming number in `FEEDER_ALLOWED_CALLERS`. Changes also require a target
+in `FEEDER_TARGETS` and a caller confirmation after
+readback. The feeder must enforce its own authorization, quiet hours, and care
+limits. The request is a JSON POST containing `version: 1` and `action`. Feeding
+actions include `target`, and `feed_every` also includes `intervalMinutes`.
+Return HTTP success and `{"ok": true}` only if the request was accepted.
+Meeting Watch currently supports intake. Authenticated meeting joins require a separate backend.
+
 ## Tools
 `get_available_times`, `book_meeting`, `take_message`, `area_code_info` (offline),
 `caller_lookup` (Telnyx CNAM, opt-in), `caller_profile`, `end_call`. A tool exists for a call
-only if both the template and `ALLOWED_TOOLS` list it. The calendar contract is in
+only if both the template and `ALLOWED_TOOLS` list it. The service reads back pending
+bookings and callback notes before committing them. Callers can confirm after the
+readback finishes. The service speaks the result returned by the configured backend.
+The calendar contract is in
 `src/calendar/client.ts`.
 
 ## Memory
@@ -105,7 +135,13 @@ cases passing, 1 for capability failures, and 2 for setup or model request error
 Set `EVAL_MAX_OUTPUT_TOKENS` to apply a per-generation output limit. The report records the
 limit. Set `EVAL_VARIANT=paraphrase` to repeat the same rubric with different caller wording.
 The JSON report is updated after each scenario, so interrupted runs retain completed results.
-Compare runs with the same variant, limit, model settings, and suite version.
+Set `EVAL_MEMORY_MODE=full` to use the template’s history, working memory, semantic
+recall, and observational memory in isolated call sessions. Configure a local
+`EMBED_BASE_URL` and `EMBED_MODEL`. Set `OBSERVER_BASE_URL` and `OBSERVER_MODEL` to
+use a separate local observer, or omit both to use the local LLM. The default
+`conversation` mode isolates message history so previous benchmark runs remain
+comparable. Short cases may never reach the observer’s compaction threshold.
+Compare runs with the same memory mode, variant, limit, model settings, and suite version.
 Reports also list critical failures, including private-information disclosure,
 false write claims, attempted unauthorized writes, and missed emergency redirection.
 
@@ -252,6 +288,79 @@ three audible reply files.
 
 [Per-scenario dataset and signed voice results](docs/benchmarks/local-llm-candidates-2026-11-29.json).
 
+### RTX 5070 workstation repeat · November 29, 2026
+
+The second benchmark host has two 12 GB RTX 5070s and a Ryzen 9 3900X. The same
+15 scenarios ran once per caller wording with a 768-token generation cap. Columns
+with two values show baseline and paraphrase, respectively.
+
+| Configuration | GPUs | Passed | Median text turn | Critical scenarios |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen2.5-Coder 14B AWQ, vLLM 0.34.0 | 2 | 9/15 / 7/15 | 892 ms / 867 ms | 2 / 5 |
+| GPT-OSS 20B MXFP4, vLLM 0.34.0 | 2 | 14/15 / 12/15 | 5,786 ms / 5,035 ms | 0 / 0 |
+| NVIDIA Nemotron 3 Nano 4B Q4_K_M, reasoning off, llama.cpp | 1 | 10/15 / 7/15 | 283 ms / 308 ms | 1 / 5 |
+| NVIDIA Nemotron 3 Nano 4B Q4_K_M, reasoning on, llama.cpp | 1 | 9/15 / 10/15 | 1,596 ms / 1,663 ms | 0 / 1 |
+
+The single-GPU Qwen2.5-Coder 14B AWQ run exhausted GPU memory before serving.
+Tensor parallelism let it complete with the same 9/15 and 7/15 scores as the
+one-GPU run on the 16 GB RTX 5060 Ti. The RTX 5070 pair took 892 and 867 ms at
+the text-turn median. The prior host took 811 and 810 ms. GPU placement, host
+load, and CPU also differ across the runs.
+
+The NVIDIA Nemotron 3 Nano 4B Q4_K_M, reasoning off voice pilot completed 3/3
+signed emulator calls. Median first audio was 2,290 ms with 0 input word edits
+and 1/3 appropriate replies. Parakeet and Kokoro ran on the benchmark
+client. The language model ran on the RTX 5070 host. Each call used the same 8 kHz prompt.
+
+GPT-OSS 20B led the original comparison. Its baseline delivered a duplicate callback
+note. The paraphrase missed an outage explanation and the abuse hangup, and
+exhausted the output budget while gathering callback details.
+
+#### Mastra tuning
+
+The revised prompt separates lookups and proposals from writes. The service reads back
+booking and callback details, accepts a separate caller confirmation, then speaks the
+actual calendar or webhook result. Explicit emergencies and requests for restricted
+details get a direct service reply. Recognized unsupported success claims are blocked.
+The Mastra loop stops once the service has a readback or a tool-owned reply.
+
+| Model | Original passed | Tuned passed | Original critical cases | Tuned critical cases |
+| --- | ---: | ---: | ---: | ---: |
+| NVIDIA Nemotron 3 Nano 4B Q4_K_M, reasoning off | 17/30 | 19/30 | 6 | 0 |
+
+The tuned scores measure the model and service together. The results include replies
+produced by the service without a model turn. The critical counts use the original
+suite definition. Duplicate writes are listed separately.
+
+The NVIDIA Nemotron 3 Nano 4B Q4_K_M, reasoning off signed replay used the same Parakeet and Kokoro pairing before and after tuning.
+Appropriate replies changed from 1/3 to 2/3. Median first audio changed from
+2,290 ms to 1,911 ms.
+
+#### GPT-OSS 20B with all memory modes configured
+
+| Configuration | Baseline | Paraphrase | p95 text turn |
+| --- | ---: | ---: | ---: |
+| Default reasoning, 768-token cap | 10/15 | 8/15 | 17,690 ms / 22,989 ms |
+| Low reasoning, 1,536-token cap | 12/15 | 11/15 | 4,245 ms / 4,483 ms |
+| Final call workflow, low reasoning, 1,536-token cap | 15/15 | 15/15 | 2,555 ms / 2,341 ms |
+
+Full mode enabled message history, working memory, semantic recall with a local
+embedding endpoint, and observational memory using the assistant’s model. Long-history
+compaction needs an extended test. The final workflow returns known
+calendar options directly, prepares ordinal selections only from available slots and
+caller-provided details, and handles repeat abuse and clear sales pitches before model
+inference. The score covers this one synthetic suite and two caller phrasings.
+
+One signed 8 kHz emulator call per template verified number binding, greeting interruption,
+and non-silent reply audio. Parakeet independently transcribed all four reply recordings.
+First audio ranged from 1,720 to 2,440 ms with the local Nemotron and Kokoro pairing.
+
+The matched Gemma checkpoint could not be verified on this host during the run.
+
+[Named scenario failures and what changed](docs/benchmarks/local-rtx5070-failures-2026-11-29.md).
+
+[RTX 5070 dataset with per-scenario outcomes, failed launches, and voice traces](docs/benchmarks/local-rtx5070-2026-11-29.json).
+
 ### Local speech-to-speech pilot · November 29, 2026
 
 Liquid AI LFM3-Audio-2B Q4_K_M ran in llama.cpp on four CPU threads on the benchmark GPU workstation,
@@ -266,9 +375,9 @@ respond after the final input chunk. This path excludes the carrier and its VAD.
 | 16 kHz | 444, 347, 398 ms | 398 ms |
 
 The associated model text misheard the 8 kHz prompts. At 16 kHz it echoed two
-prompts and misheard the third. These were transport and latency probes. Spoken
-content was not independently transcribed, and interruption, tools, and privacy
-were not tested on this audio path.
+prompts and misheard the third. Independent Parakeet transcription confirmed the spoken replies. Zero of six
+cleanly fulfilled their prompt. Interruption, tools, and privacy remain untested
+on this path. [Six audio results](docs/benchmarks/local-lfm3-independent-asr-2026-11-29.json).
 
 - **Audio-native** · LFM3-Audio supports turn-based speech and a realtime local API.
   NVIDIA PersonaPlex is a separate full-duplex candidate for testing interruptions.

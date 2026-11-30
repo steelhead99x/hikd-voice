@@ -31,6 +31,8 @@ export function redactFields(fields: Record<string, unknown> = {}, opts: { logTr
   for (const [k, v] of Object.entries(fields)) {
     if (SENSITIVE_FIELDS.has(k) && !(opts.logTranscripts && (k === "transcript" || k === "text"))) {
       out[k] = typeof v === "string" ? (k === "from" || k === "to" ? redactPhone(v) : `[${v.length} chars]`) : "[redacted]";
+    } else if (k === "operationId" && typeof v === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v)) {
+      out[k] = v;
     } else if (k === "callControlId" && typeof v === "string") {
       out[k] = shortCallId(v);
     } else {

@@ -27,8 +27,8 @@ the audio core. It provides the pieces, not a MoQ protocol:
 
 ## What's built today
 - `src/transport/e2ee.ts`: the `E2eeProvider` / `TrackCipher` seam and a **fail-closed** policy.
-  With `requireE2ee` (the default), any MoQ publisher refuses to start when no provider is
-  registered. Nothing is ever published to a relay in plaintext.
+  The provider lookup rejects required encryption when no provider is registered. The phone service
+  rejects `MOQ_MIRROR_URL` at startup while its media adapter is pending.
 - No cipher, key schedule or key exchange is implemented here, on purpose.
 
 ## Gaps (why it isn't on yet)
@@ -41,5 +41,4 @@ the audio core. It provides the pieces, not a MoQ protocol:
    (could itself be an E2EE-agnostic MoQ track, but it has to be designed).
 3. **Browser clients** need the same profile compiled to wasm.
 
-When a reviewed profile exists (in rind or a crate built on it), it plugs in with
-`setE2eeProvider()` and MoQ publishing turns on with no other changes.
+The [encrypted WAV loopback demo](https://github.com/steelhead99x/moq/tree/codex/hikd-voice-local-demo/demo/hikd-voice) exercises a separate rind-backed experimental profile with one local publisher and subscriber. The phone service still needs a publisher adapter, shared wire profile and subscriber key distribution. The provider registration supplies the cipher interface.

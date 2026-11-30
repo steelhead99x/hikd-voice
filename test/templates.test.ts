@@ -46,3 +46,28 @@ test("random voice is from the pool and roughly uniform", () => {
   for (const k of pool) assert.ok(counts[k]! > 800, `${k}: ${counts[k]}`);
   assert.equal(pickRandom([]), undefined);
 });
+
+test("the four built-in agent templates can be bound independently", () => {
+  const templates = loadTemplates();
+  const bindings = parseNumberBindings(
+    "+12025550100=job-assistant,+12025550101=moq-pro,+12025550102=night-operator,+12025550103=meeting-watch",
+  );
+  assert.equal(bindings.size, 4);
+  const descriptions = [...bindings.values()].map((id) => {
+    const template = templates.get(id);
+    assert.ok(template);
+    assert.ok(template.tools.includes("take_message"));
+    assert.ok(template.tools.includes("end_call"));
+    if (id !== "job-assistant") assert.ok(!template.tools.includes("book_meeting"));
+    assert.doesNotMatch(template.instructions + JSON.stringify(template), /https?:\/\/|\+1\d{10}/);
+    return template.description;
+  });
+  assert.equal(new Set(descriptions).size, 4);
+});
+
+test("a destination has a single unambiguous product binding", () => {
+  const binding = "+12025550100=job-assistant";
+  assert.throws(() => parseNumberBindings(binding + ",+12025550100=night-operator"), /multiple templates/);
+  assert.throws(() => parseNumberBindings(binding + "=extra"), /NUMBER_TEMPLATES/);
+  assert.equal(parseNumberBindings(binding + "," + binding).size, 1);
+});

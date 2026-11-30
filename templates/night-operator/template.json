@@ -1,0 +1,29 @@
+{
+  "id": "night-operator",
+  "name": "Night Operator",
+  "agentName": "Riley",
+  "description": "Collects after-hours callback requests and labels urgent operational incidents.",
+  "ownerName": "the owner",
+  "businessTimeZone": "UTC",
+  "voices": [
+    "af_heart",
+    "am_adam",
+    "bf_emma"
+  ],
+  "tools": [
+    "take_message",
+    "end_call"
+  ],
+  "greeting": "Hi, this is {agentName} at the Night Operator. How can I help?",
+  "closing": "Thanks for calling. Goodbye.",
+  "memory": {
+    "lastMessages": 16,
+    "workingMemory": true,
+    "semanticRecall": {
+      "topK": 3,
+      "messageRange": 1
+    },
+    "observationalMemory": true,
+    "retentionDays": 90
+  }
+}
