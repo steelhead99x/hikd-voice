@@ -24,6 +24,7 @@ export class TelnyxNumberLookup {
     if (hit && Date.now() - hit.at < ttl) return hit.value;
     const url = `${this.opts.apiBase ?? "https://api.telnyx.com/v2"}/number_lookup/${encodeURIComponent(e164)}?type=caller-name&type=carrier`;
     const res = await (this.opts.fetch ?? fetch)(url, {
+      redirect: "error",
       headers: { authorization: `Bearer ${this.apiKey}`, accept: "application/json" },
       signal: AbortSignal.timeout(this.opts.timeoutMs ?? 2500),
     });

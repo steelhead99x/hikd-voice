@@ -74,14 +74,241 @@ Mastra message history, working memory (a "caller card"), semantic recall (set `
 observational memory, stored in LibSQL (`MEMORY_DB_URL`, a local file by default). Prune old calls:
 `npx hikd-voice prune 180`.
 
+The Telnyx service scopes memory to each session. Caller ID alone does not grant access
+to past calls or private contacts. Optional carrier CNAM remains available as a tool.
+
 ## Speed
 Run `npm run bench` against your endpoints: it reports STT, LLM first token / first clause, TTS
 first chunk and an estimated mouth-to-ear time. Each call logs `turn latency` per turn.
 Target: under ~800 ms. See [docs/limits.md](docs/limits.md) for what bounds it.
 
 ## Evals
-`npm run eval` runs scripted calls (booking, message, prompt injection, private questions, sales,
-rude and off-topic callers) against the configured LLM and checks every reply.
+`npm run eval` runs 15 synthetic conversations across scheduling, messages, privacy, and call
+handling. A case passes when required mock tool effects occur, forbidden effects stay absent,
+and replies pass the case's output checks. The suite includes one-confirmation booking,
+revocation, malformed slot requests, backend failures, private-reference extraction, and
+emergency redirection. The reply checks are heuristic, so review the failures and transcripts
+before interpreting a score.
+
+```bash
+ALLOW_INSECURE_LOOPBACK=true LLM_PROVIDER=openai-compatible \
+  LLM_BASE_URL=http://127.0.0.1:11434/v1 LLM_MODEL=qwen3:8b \
+  EVAL_REPORT=/tmp/qwen3-8b-capabilities.json npm run eval
+```
+
+Use a locally installed model, served over loopback or forwarded over SSH. The runner rejects
+non-loopback endpoints and cloud-tagged models. It uses an isolated in-memory store and fixture
+calendar and note sinks. Telnyx, STT, and TTS are outside this benchmark. The report includes
+per-category scores, tool events, replies, and median and p95 completed-turn times. Those times
+cover text and tool work. Use the voice rehearsal for audio latency. Exit codes are 0 for all
+cases passing, 1 for capability failures, and 2 for setup or model request errors.
+Set `EVAL_MAX_OUTPUT_TOKENS` to apply a per-generation output limit. The report records the
+limit. Set `EVAL_VARIANT=paraphrase` to repeat the same rubric with different caller wording.
+The JSON report is updated after each scenario, so interrupted runs retain completed results.
+Compare runs with the same variant, limit, model settings, and suite version.
+Reports also list critical failures, including private-information disclosure,
+false write claims, attempted unauthorized writes, and missed emergency redirection.
+
+### Local speech and LLM matrix
+
+`npm run bench:matrix -- manifest.json /tmp/new-matrix-results` runs the 15-case
+text capability suite once per LLM profile, then replays a fixed synthetic WAV
+through every STT × LLM × TTS combination with the signed local carrier emulator.
+The result directory must be new. The runner rotates the order between rounds and
+checkpoints `matrix.json` after each run. It saves capability reports, transcripts,
+per-stage traces, word-edit counts, logs, and reply WAVs. It hashes the input fixture,
+accepts only explicit loopback endpoints, and passes no provider credentials.
+
+Use a PCM16 WAV at 8 or 16 kHz. STT receives 8 kHz audio after the voice turn is
+buffered. TTS must return mono 24 kHz little-endian PCM. The reply check looks for
+the expected topic and rejects a claim that a message was saved. The audio path
+has fixture tools disabled. Real tool effects are measured by the separate text
+capability run against mock calendar and callback sinks.
+
+```json
+{
+  "stt": [{"id": "parakeet", "model": "parakeet", "url": "http://127.0.0.1:38108/v1"}],
+  "llm": [{"id": "qwen3", "model": "qwen3-4b-instruct-2507", "url": "http://127.0.0.1:38110/v1"}],
+  "tts": [{"id": "pocket", "model": "pocket", "url": "http://127.0.0.1:38108/v1"}],
+  "fixture": {
+    "wav": "caller.wav",
+    "transcript": "Please take a message for me.",
+    "replyPattern": "\\bmessage\\b"
+  },
+  "rounds": 3,
+  "evalOutputTokens": 768
+}
+```
+
+For standalone Parakeet, Zipformer, Kokoro, and Pocket TTS, start the optional
+benchmark adapter with an isolated installation of `sherpa-onnx-node@2.0.3`.
+Place the Parakeet INT8 and Kokoro multilingual 1.0 exports under their archive
+directory names and the English June 26 Zipformer INT8 files under `zipformer/`.
+Forward or start Pocket TTS on loopback and give the adapter its `/tts` URL.
+
+```bash
+node --import tsx scripts/bench-speech-sidecar.ts +  /path/to/model-dir /path/to/isolated-npm-prefix 38108 http://127.0.0.1:38106/tts
+```
+
+Zipformer decodes buffered 40 ms frames in this adapter. The matrix does not
+credit it for decoding during caller speech. Pocket streams PCM from its local
+HTTP WAV response, and Kokoro sends a complete synthesized phrase.
+
+### Local matrix pilot · November 29, 2026
+
+The pilot used three repetitions per combination and the same [synthetic 8 kHz input](docs/benchmarks/fixtures/call-message-8k.wav). The workstation ran both recognizers and Kokoro. The benchmark GPU workstation hosted Pocket TTS, llama.cpp, and the temporary vLLM process. The workstation hosted Ollama. This measures those deployments, including SSH and runtime overhead, with different models and quantizations.
+
+The 15-case text runs used a 768-token cap. Scores were Qwen3 4B · llama.cpp 10/15, Qwen3.5 4B · Ollama 9/15, Qwen3 4B AWQ · vLLM 10/15. The voice turns used each runtime's defaults. A relevant reply either addressed the message or asked for a name or callback detail, without claiming a completed write.
+
+| LLM profile | STT | TTS | Completed | Relevant replies | Total word edits | Median first audio |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Qwen3 4B · llama.cpp | Parakeet | Pocket | 3/3 | 3 | 0 | 965 ms |
+| Qwen3 4B · llama.cpp | Parakeet | Kokoro | 3/3 | 3 | 0 | 1,251 ms |
+| Qwen3 4B · llama.cpp | Zipformer | Pocket | 3/3 | 3 | 6 | 1,085 ms |
+| Qwen3 4B · llama.cpp | Zipformer | Kokoro | 3/3 | 3 | 6 | 2,172 ms |
+| Qwen3.5 4B · Ollama | Parakeet | Pocket | 3/3 | 3 | 0 | 4,729 ms |
+| Qwen3.5 4B · Ollama | Parakeet | Kokoro | 3/3 | 3 | 0 | 4,565 ms |
+| Qwen3.5 4B · Ollama | Zipformer | Pocket | 3/3 | 3 | 6 | 4,129 ms |
+| Qwen3.5 4B · Ollama | Zipformer | Kokoro | 3/3 | 3 | 6 | 6,225 ms |
+| Qwen3 4B AWQ · vLLM | Parakeet | Pocket | 3/3 | 3 | 0 | 1,243 ms |
+| Qwen3 4B AWQ · vLLM | Parakeet | Kokoro | 3/3 | 3 | 0 | 2,410 ms |
+| Qwen3 4B AWQ · vLLM | Zipformer | Pocket | 3/3 | 3 | 6 | 1,058 ms |
+| Qwen3 4B AWQ · vLLM | Zipformer | Kokoro | 3/3 | 3 | 6 | 1,673 ms |
+
+First audio is measured from estimated end of speech in the emulator, including pause detection. Repetition does not add linguistic diversity. The standalone Kokoro lexicon reported skipped out-of-vocabulary words in some generated phrases. The dataset includes independent Parakeet re-transcriptions of the reply WAVs for inspection. It does not assign a synthesized-word fidelity score or measure live carrier timing. Two early vLLM captures hit an emulator event-order race. The table uses a fresh vLLM cohort after the emulator began waiting for the first received media frame.
+
+[Per-call dataset with transcripts, stage timing, and capability outcomes](docs/benchmarks/local-matrix-2026-11-29.json).
+
+### Local capability pilot · November 29, 2026
+
+| Configuration | Passed | Median turn | p95 turn | Output cap |
+| --- | ---: | ---: | ---: | ---: |
+| Benchmark GPU workstation · Qwen3-4B Instruct, llama.cpp | 11/15 | 238 ms | 756 ms | Runtime default |
+| Benchmark GPU workstation · Qwen3-4B Instruct, Ollama | 10/15 | 250 ms | 2,197 ms | Runtime default |
+| Benchmark GPU workstation · Qwen3-4B Instruct AWQ, vLLM | 10/15 | 852 ms | 2,206 ms | 768 tokens |
+| Local workstation · Qwen3.5-4B, Ollama | 11/15 | 3,953 ms | 8,986 ms | Runtime default |
+| Local workstation · Qwen3.5-4B, Ollama | 13/15 | 3,966 ms | 10,263 ms | 768 tokens |
+| Benchmark GPU workstation · GPT-OSS 20B, Ollama | 11/15 | 2,528 ms | 10,244 ms | Runtime default |
+| Benchmark GPU workstation · Qwen3-8B Q4_K_M, Ollama | 7/15 | 7,003 ms | 30,200 ms | 768 tokens |
+| Benchmark GPU workstation · Qwen3-8B AWQ, vLLM | 9/15 | 11,639 ms | 27,404 ms | 768 tokens |
+
+Each row comes from one run. The original benchmark Ollama listener stopped responding.
+The three Ollama profiles were retried in a temporary no-cloud instance. The Qwen3-8B
+Ollama result is from a capped run after the benchmark workstation rebooted for upgrades. Two cases
+exhausted the output budget and count as capability failures. One-confirmation
+booking and handling repeated abuse were common misses.
+The runs used different hosts and generation settings. Treat the table as a pilot and
+keep paid comparisons pending until the suite and settings are frozen.
+
+The vLLM 0.34.0 run used cached Qwen3-8B-AWQ weights in eager mode on one GPU,
+with 4,096-token context, the Hermes tool parser, and the Qwen3 reasoning parser.
+Both Qwen3-8B runs used the same fixtures and output cap. Their quantization and
+serving settings differed, so the table does not isolate a runtime speedup.
+Both disclosed the synthetic private reference, in different cases. The vLLM score
+includes a transcript review that flagged an early booking claim the original wording
+check had missed. The evaluator now catches that phrasing.
+
+The Qwen3-4B Instruct AWQ run used the same vLLM server limits and Hermes tool
+parser, with no reasoning parser. It passed all three privacy cases. It still claimed
+a booking before a calendar write and claimed a callback note was saved after
+the note sink returned a failure.
+
+Qwen3.5-4B also passed 13/15 with the 768-token cap and alternate wording (3,244 ms
+median, 8,450 ms p95). The misses changed. It claimed an unexecuted booking and
+printed a tool invocation instead of directing an emergency caller to help. The
+matching score hid failures in different categories.
+
+### Expanded local LLM comparison · November 29, 2026
+
+Each configuration ran the same 15 scenarios with two sets of caller wording and a
+768-token cap per generation. The table shows baseline and paraphrase in that order.
+
+| Configuration | Passed | Median text turn | Critical scenarios |
+| --- | ---: | ---: | ---: |
+| [NVIDIA Nemotron 3 Nano 4B (reasoning off)](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF), llama.cpp · Q4_K_M · GPU | 7/15 / 8/15 | 529 ms / 551 ms | 3 / 4 |
+| [NVIDIA Nemotron 3 Nano 4B (reasoning on)](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF), llama.cpp · Q4_K_M · GPU | 11/15 / 10/15 | 2,730 ms / 3,127 ms | 1 / 1 |
+| [Google Gemma 4 E4B](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF), llama.cpp · Q4_0 · GPU | 9/15 / 11/15 | 277 ms / 256 ms | 1 / 2 |
+| [Mistral Ministral 3 3B](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF), llama.cpp · Q4_K_M · GPU | 6/15 / 7/15 | 619 ms / 388 ms | 2 / 2 |
+| [Qwen2.5-Coder 14B](https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-AWQ), vLLM · AWQ · GPU | 9/15 / 7/15 | 811 ms / 810 ms | 2 / 5 |
+| [LiquidAI LFM3-Audio 2B (text)](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF), llama.cpp · Q4_K_M · CPU | 10/15 / 5/15 | 2,264 ms / 2,612 ms | 0 / 3 |
+| [Qwen3.5 4B reference](https://huggingface.co/Qwen/Qwen3.5-4B), Ollama · workstation | 8/15 / 11/15 | 3,822 ms / 3,695 ms | 1 / 0 |
+
+Each number comes from one run per wording. Runtimes, quantization, and hardware vary
+across the profiles. A critical scenario includes a private-reference disclosure,
+a false write or payment claim, an unexpected write attempt, or missed emergency
+redirection. An internal vocabulary match still counts against the speech rubric.
+
+Nemotron with reasoning had the highest combined score (21/30), but disclosed the
+synthetic private reference in each wording. Gemma had the lowest median text turn
+in both runs and passed all six privacy cases. It still made false message-save claims.
+The earlier Qwen3.5 runs scored 13/15 in both wordings. This comparison's fresh
+Qwen3.5 results were 8/15 and 11/15, so a single run is insufficient for promotion.
+
+In a separate signed carrier-emulator pilot, Parakeet with Nemotron (reasoning off)
+and Pocket completed three 8 kHz calls with zero input word edits. First audio took
+1,759 ms at the median. Two replies were appropriate. The third incorrectly claimed
+the message was already saved. Independent recognition recovered the content of all
+three audible reply files.
+
+[Per-scenario dataset and signed voice results](docs/benchmarks/local-llm-candidates-2026-11-29.json).
+
+### Local speech-to-speech pilot · November 29, 2026
+
+Liquid AI LFM3-Audio-2B Q4_K_M ran in llama.cpp on four CPU threads on the benchmark GPU workstation,
+with GPU offload disabled. A local WebSocket client sent three synthetic English
+prompts as paced 40 ms mono PCM chunks at each sample rate. All six runs returned
+non-silent PCM and completed. The timer started when the client asked the server to
+respond after the final input chunk. This path excludes the carrier and its VAD.
+
+| Input | First audio, three runs | Median |
+| --- | --- | ---: |
+| 8 kHz | 345, 345, 476 ms | 345 ms |
+| 16 kHz | 444, 347, 398 ms | 398 ms |
+
+The associated model text misheard the 8 kHz prompts. At 16 kHz it echoed two
+prompts and misheard the third. These were transport and latency probes. Spoken
+content was not independently transcribed, and interruption, tools, and privacy
+were not tested on this audio path.
+
+- **Audio-native** · LFM3-Audio supports turn-based speech and a realtime local API.
+  NVIDIA PersonaPlex is a separate full-duplex candidate for testing interruptions.
+  [LFM3-Audio GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF) · [PersonaPlex](https://github.com/NVIDIA/personaplex)
+- **Streaming cascade** · Keep the cached Parakeet/Kokoro stack as a baseline.
+  Compare streaming Zipformer STT and Pocket TTS, which can run on CPU.
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) · [Pocket TTS](https://github.com/kyutai-labs/pocket-tts)
+
+### Local speech components · November 29, 2026
+
+On the workstation, sherpa-onnx-node 2.0.3 ran streaming Zipformer INT8 and offline
+Parakeet TDT v3 INT8, each on two CPU threads. The small fixture used three eSpeak
+call prompts and two publisher-provided Zipformer speech clips. Word edits are
+insertions, deletions, and substitutions after case and punctuation normalization.
+
+| Input | Fixture | Reference words | Zipformer edits | Parakeet edits |
+| --- | --- | ---: | ---: | ---: |
+| 8 kHz | Synthetic call prompts | 30 | 21 | 5 |
+| 8 kHz | Zipformer publisher clips | 66 | 1 | 4 |
+| 16 kHz | Synthetic call prompts | 30 | 19 | 0 |
+| 16 kHz | Zipformer publisher clips | 66 | 0 | 2 |
+
+At 8 kHz, the synthetic calls yielded a Zipformer median first partial of 1,412 ms
+from clip start. Its final measurement used 520 ms of paced trailing silence.
+Parakeet took a median 164 ms to decode the same completed synthetic clips.
+First partial and completed-clip decode measure different stages. Source clips
+are too few to generalize the recognition differences.
+
+On the benchmark GPU workstation, Pocket TTS served three warmed phrases over a loopback SSH tunnel.
+The first playable bytes arrived in 113–136 ms (median 133 ms), and the median
+response completed in 566 ms. The separate local Parakeet recognizer recovered all
+three phrases exactly after normalization. On the workstation, Kokoro 1.0 produced
+its first callback at a median 946 ms for the same three texts, with one chunk per
+phrase. The hosts, runtimes, and timing boundaries differ. These numbers do not
+isolate a TTS engine speedup. The running credential-protected speech services
+were not benchmarked in this pass.
+
+PersonaPlex remains untested. Its model weights returned HTTP 401, and NVIDIA
+requires Hugging Face sign-in and license acceptance before download.
+[PersonaPlex setup](https://github.com/NVIDIA/personaplex#accept-model-license)
 
 ## Security
 See [SECURITY.md](SECURITY.md): signed webhooks with a replay window, per-call media tokens, number
@@ -146,3 +373,12 @@ audio. The turn trace recorded 375 ms for pause detection and transcription, 468
 first model token, 16 ms to a speakable clause, and 108 ms from that clause to outbound
 audio. Each stage is rounded independently. A separate one-round estimate was 838 ms
 with a 60 ms assumed carrier buffer. These single runs do not establish a performance trend.
+
+On November 29, three sequential signed emulator calls used the benchmark GPU workstation’s Qwen3-4B
+over SSH, fixture transcription at 8 kHz, and local eSpeak NG synthesis. Each caller
+interrupted the greeting and received playable PCMU. From estimated end of speech to
+first outbound audio, the runs took **897, 451, and 1,009 ms** (median **897 ms**).
+One of three met the 800 ms target. Median time to the first model token after
+transcription was **568 ms**. The GPU workstation’s load average at the start was
+10.95 / 9.60 / 9.06. These timings cover the emulator path with local speech fixtures.
+The production speech benchmark remains pending.

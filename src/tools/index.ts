@@ -142,7 +142,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
 
     take_message: createTool({
       id: "take_message",
-      description: "Save a callback note for the owner after reading back the name and number to the caller.",
+      description: "Save a callback note for the owner. Call this as soon as the caller confirms the name and callback number; do not ask twice.",
       inputSchema: z.object({
         name: z.string().trim().min(1).max(100),
         callbackNumber: z.string().trim().max(32).optional().describe("Leave empty to use the number they're calling from."),
@@ -151,9 +151,15 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       }),
       execute: async (input) => {
         if (notes >= 3) return fail("message_limit_reached");
+        let callback = ctx.callerE164;
+        if (input.callbackNumber) {
+          const suppliedNumber = input.callbackNumber.replace(/[\s().-]/g, "");
+          if (suppliedNumber.startsWith("+")) callback = suppliedNumber;
+          else if (/^\d+$/.test(suppliedNumber)) callback = normalizeNanp(suppliedNumber);
+          else return fail("need_callback_number");
+        }
+        if (!callback || !/^\+[1-9]\d{5,14}$/.test(callback)) return fail("need_callback_number");
         notes++;
-        const callback = input.callbackNumber ? (normalizeNanp(input.callbackNumber) ?? input.callbackNumber.replace(/[^\d+]/g, "")) : ctx.callerE164;
-        if (!callback) return fail("need_callback_number");
         try {
           const sent = await sendNote(ctx.notes, {
             name: input.name,

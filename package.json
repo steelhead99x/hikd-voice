@@ -46,7 +46,8 @@
     "fake-call": "node --import tsx scripts/fake-call.ts",
     "eval": "node --import tsx scripts/eval.ts",
     "prepublishOnly": "npm run build",
-    "prepare": "tsc -p tsconfig.build.json"
+    "prepare": "tsc -p tsconfig.build.json",
+    "bench:matrix": "node --import tsx scripts/bench-matrix.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.96",

@@ -7,7 +7,7 @@
  *
  * Storage is LibSQL (a local file by default). The resource id is HMAC(secret, caller number),
  * so the database never holds raw caller numbers as keys and repeat callers are recognized.
- * Each call is one thread. Threads older than the template's retentionDays are pruned.
+ * Each call is one thread. The prune command removes threads older than the requested age.
  */
 import { Memory } from "@mastra/memory";
 import { LibSQLStore, LibSQLVector } from "@mastra/libsql";
@@ -57,18 +57,21 @@ export function memoryOptions(t: TemplateMemory, cfg: Config): MemoryConfig {
 
 /** Delete call threads older than retentionDays for every caller. Returns how many were removed. */
 export async function pruneOldThreads(memory: Memory, retentionDays: number, now = Date.now()): Promise<number> {
+  if (!Number.isSafeInteger(retentionDays) || retentionDays < 1) {
+    throw new RangeError("retentionDays must be a positive integer");
+  }
   const cutoff = now - retentionDays * 86400_000;
-  let removed = 0;
+  const staleIds: string[] = [];
   for (let page = 0; ; page++) {
     const out = await memory.listThreads({ page, perPage: 200 });
-    const stale = out.threads.filter((t) => new Date(t.updatedAt ?? t.createdAt).getTime() < cutoff);
-    for (const t of stale) {
-      await memory.deleteThread(t.id);
-      removed++;
+    for (const thread of out.threads) {
+      if (new Date(thread.updatedAt ?? thread.createdAt).getTime() < cutoff) staleIds.push(thread.id);
     }
     if (!out.hasMore) break;
   }
-  return removed;
+  // Deleting during pagination moves later threads into pages already visited.
+  for (const id of staleIds) await memory.deleteThread(id);
+  return staleIds.length;
 }
 
 /** A short private summary of what we know about a caller, for the system prompt. */

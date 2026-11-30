@@ -39,7 +39,7 @@ export interface Config {
     maxConcurrentCalls: number;
     maxCallSeconds: number;
   };
-  stt: EndpointConfig & { language?: string };
+  stt: EndpointConfig & { language?: string; sampleRate?: 8000 | 16000 };
   tts: EndpointConfig & { voice: string; sampleRate: number; format: "wav" | "pcm" };
   llm: {
     provider: LlmProvider;
@@ -147,6 +147,8 @@ export function loadConfig(env: Env = process.env): Config {
   for (const n of allowed) if (!/^\+\d{6,15}$/.test(n)) throw new ConfigError("ALLOWED_NUMBERS must be comma-separated E.164 numbers");
 
   const ttsFormat = env.TTS_FORMAT ?? "wav";
+  const sttSampleRate = num(env, "STT_SAMPLE_RATE", 16000);
+  if (sttSampleRate !== 8000 && sttSampleRate !== 16000) throw new ConfigError("STT_SAMPLE_RATE must be 8000 or 16000");
   if (ttsFormat !== "wav" && ttsFormat !== "pcm") throw new ConfigError("TTS_FORMAT must be wav or pcm");
   const moqUrl = env.MOQ_MIRROR_URL?.trim();
   return {
@@ -156,7 +158,7 @@ export function loadConfig(env: Env = process.env): Config {
     telnyx: {
       apiKey: req(env, "TELNYX_API_KEY"),
       publicKey: req(env, "TELNYX_PUBLIC_KEY"),
-      apiBase: env.TELNYX_API_BASE ?? "https://api.telnyx.com/v2",
+      apiBase: assertSecureUrl(env.TELNYX_API_BASE ?? "https://api.telnyx.com/v2", "TELNYX_API_BASE", allowLoopback),
       encoding,
       sampleRate,
       l16BigEndian: (env.TELNYX_L16_ENDIAN ?? "be") !== "le",
@@ -172,7 +174,7 @@ export function loadConfig(env: Env = process.env): Config {
       maxConcurrentCalls: num(env, "MAX_CONCURRENT_CALLS", 4),
       maxCallSeconds: num(env, "MAX_CALL_SECONDS", 600),
     },
-    stt: { ...endpoint(env, "STT", allowLoopback), language: env.STT_LANGUAGE || undefined },
+    stt: { ...endpoint(env, "STT", allowLoopback), language: env.STT_LANGUAGE || undefined, sampleRate: sttSampleRate },
     tts: {
       ...endpoint(env, "TTS", allowLoopback),
       voice: env.TTS_VOICE ?? "af_heart",

@@ -2,13 +2,13 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { createChain } from "../src/audio/chain.ts";
 import { loadAudioCore } from "../src/audio/core.ts";
-import { encodeWav } from "../src/audio/wav.ts";
+import { decodeWav, downmix, encodeWav } from "../src/audio/wav.ts";
 import { loadConfig } from "../src/config.ts";
 import { createVoiceService } from "../src/service.ts";
 import { TelnyxClient } from "../src/telnyx/client.ts";
@@ -33,7 +33,11 @@ cfg.numberLookup.enabled = false;
 const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;
 cfg.telnyx.publicKey = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("base64");
 const voice = new OpenAICompatibleVoice({ listening: cfg.stt, speech: cfg.tts });
-const fixture = await voice.synthesizePcm("Please take a message for me.");
+const fixturePath = process.env.FAKE_CALL_INPUT_WAV;
+const fixtureWav = fixturePath ? decodeWav(await readFile(fixturePath)) : undefined;
+const fixture = fixtureWav
+  ? { pcm: downmix(fixtureWav.pcm, fixtureWav.channels), sampleRate: fixtureWav.sampleRate }
+  : await voice.synthesizePcm("Please take a message for me.");
 const core = await loadAudioCore();
 const codec = new TelephonyCodec(core, "PCMU", 8000);
 const resampler = createChain(core, fixture.sampleRate, codec.sampleRate);
@@ -43,11 +47,19 @@ resampler.free();
 const { promise: mediaUrl, resolve: answer } = Promise.withResolvers<string>();
 const { promise: started, resolve: sessionStarted } = Promise.withResolvers<void>();
 const { promise: greeting, resolve: greetingOnWire } = Promise.withResolvers<void>();
+const { promise: reply, resolve: replyReceived } = Promise.withResolvers<void>();
 let lastCallerFrame: number | undefined;
+let callerTranscript = "";
+let assistantTranscript = "";
 const { promise: turn, resolve: turnFinished, reject: turnFailed } = Promise.withResolvers<void>();
 const service = createVoiceService(cfg, {
   core,
-  log(_level, message) { if (message === "session started") sessionStarted(); },
+  log(_level, message, fields) {
+    if (message === "session started") sessionStarted();
+    if (typeof fields?.transcript !== "string") return;
+    if (message === "caller said") callerTranscript = fields.transcript;
+    if (message === "agent said") assistantTranscript = fields.transcript;
+  },
   onTurn(_id, metrics) {
     if (lastCallerFrame === undefined) return;
     console.log(JSON.stringify(metrics));
@@ -102,7 +114,10 @@ try {
     agent.push(codec.decode(frame.media.payload));
     lastFrame = performance.now();
     greetingOnWire();
-    if (lastCallerFrame !== undefined) replyOnWire ??= lastFrame - lastCallerFrame;
+    if (lastCallerFrame !== undefined) {
+      replyOnWire ??= lastFrame - lastCallerFrame;
+      replyReceived();
+    }
   });
   await wait(once(ws, "open"));
   const send = (pcm: Int16Array) => ws!.send(JSON.stringify({ event: "media", media: { track: "inbound", payload: codec.encode(pcm) } }));
@@ -123,14 +138,19 @@ try {
     await delay(20, undefined, { signal: deadline });
   }
   await wait(turn);
+  await wait(reply);
   while (performance.now() - lastFrame < 160) await delay(40, undefined, { signal: deadline });
   assert.ok(clears > 0, "caller interruption must clear the greeting");
   assert.ok(replyOnWire !== undefined && agent.length > 0, "expected audible agent media");
   const pcm = new Int16Array(agent.length * codec.frameSamples);
   agent.forEach((frame, i) => pcm.set(frame, i * codec.frameSamples));
+  assert.ok(pcm.some((sample) => sample !== 0), "expected a reply containing non-silent PCM");
   const path = process.argv[2] ?? "voice-demo.wav";
   await writeFile(path, encodeWav(pcm, codec.sampleRate), { mode: 0o600 });
-  console.log(JSON.stringify({ wav: path, replyAfterLastCallerFrameMs: Math.round(replyOnWire), frames: agent.length, clears }));
+  console.log(JSON.stringify({
+    wav: path, replyAfterLastCallerFrameMs: Math.round(replyOnWire), frames: agent.length, clears,
+    ...(fixturePath ? { callerTranscript, assistantTranscript } : {}),
+  }));
 } finally {
   ws?.terminate();
   await service.close();

@@ -47,7 +47,6 @@ export interface CallSessionDeps {
 
 type State = "idle" | "listening" | "thinking" | "speaking" | "closing" | "ended";
 
-const STT_RATE = 16000;
 const FRAME_MS = 20;
 const PREROLL_MS = 300;
 const STT_TAIL_MS = 80;
@@ -56,6 +55,7 @@ export class CallSession {
   #d: CallSessionDeps;
   #vad: Vad;
   #sttUp: Resampler;
+  readonly #sttRate: number;
   #ttsDown?: Resampler;
   #ttsRate = 0;
   #state: State = "idle";
@@ -82,7 +82,8 @@ export class CallSession {
     this.#d = deps;
     const t = deps.cfg.turn;
     this.#vad = deps.core.createVad({ marginDb: t.vadMarginDb, minDbfs: t.vadMinDbfs });
-    this.#sttUp = createChain(deps.core, deps.codec.sampleRate, STT_RATE);
+    this.#sttRate = deps.cfg.stt.sampleRate ?? 16000;
+    this.#sttUp = createChain(deps.core, deps.codec.sampleRate, this.#sttRate);
     this.#frameSamples = deps.codec.frameSamples;
   }
 
@@ -185,8 +186,8 @@ export class CallSession {
   }
 
   async #turnAsync(audio: Int16Array, endOfSpeech: number, ctl: AbortController): Promise<void> {
-    const pcm16k = this.#sttUp.process(audio);
-    const text = (await this.#d.voice.transcribePcm(pcm16k, STT_RATE, ctl.signal)).trim();
+    const pcm = this.#sttUp.process(audio);
+    const text = (await this.#d.voice.transcribePcm(pcm, this.#sttRate, ctl.signal)).trim();
     const tTranscript = performance.now();
     if (ctl.signal.aborted) return;
     if (!text || isNoise(text)) {
@@ -230,6 +231,8 @@ export class CallSession {
     if (readback) {
       firstClause ??= performance.now();
       this.#say([readback.text], ctl.signal, markAudio, readback.onPlayed);
+    } else if (firstClause === undefined) {
+      speak([this.#pendingHangup ? this.#d.closing : "I couldn’t confirm the result. Is there anything else I can help with?"]);
     }
     this.#d.log("info", "agent said", { transcript: said });
     await this.#queue;

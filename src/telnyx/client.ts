@@ -25,8 +25,10 @@ export class TelnyxClient {
     const url = `${this.apiBase}/calls/${encodeURIComponent(callControlId)}/actions/${action}`;
     const res = await this.fetchImpl(url, {
       method: "POST",
+      redirect: "error",
       headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) {
       // Telnyx error bodies don't carry secrets, but keep only the titles.

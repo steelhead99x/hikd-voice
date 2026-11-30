@@ -48,6 +48,7 @@ export class CalendarClient {
     if (this.cfg.authHeader && this.cfg.authValue) headers[this.cfg.authHeader] = this.cfg.authValue;
     const res = await (this.cfg.fetch ?? fetch)(url, {
       method: "POST",
+      redirect: "error",
       headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 5000),
