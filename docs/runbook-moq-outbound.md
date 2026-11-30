@@ -31,7 +31,8 @@ On the GPU process (hikd-voice):
 
 ```
 MOQ_RELAY_URL=https://cdn.moq.pro/anon
-MOQ_RELAY_JWT=          # optional; required if anon publish/subscribe is later restricted
+MOQ_RELAY_JWT_FILE=     # preferred: path to a 600-permission JWT file, outside the repo
+MOQ_RELAY_JWT=          # optional inline alias; required if anon publish/subscribe is later restricted
 MOQ_OFFER_SECRET=       # only if a control bridge will POST /moq/offer
 ```
 
@@ -96,9 +97,10 @@ For hikd-voice set:
 
 ```
 MOQ_RELAY_URL=https://cdn.moq.pro/hikd-voice
-MOQ_RELAY_JWT=   # or MOQ_TOKEN / MOQ_JWT
+MOQ_RELAY_JWT_FILE=   # preferred: 600-permission JWT file, not in the repo
+# MOQ_RELAY_JWT=      # or MOQ_TOKEN / MOQ_JWT if you must set the token inline
 ```
 
-Mint a publish+subscribe token whose `root` is `hikd-voice` (or whose patterns include `hikd-voice/**`). Where to get it: moq.pro project settings / API token for the hikd-voice project (same account that already hosts `moq-time-for-goats` and `moqfeeder`). Do not reuse the paddock Worker `MOQ_JWT` (that one is subscribe-only for yard viewers).
+Mint a publish+subscribe token whose `root` is `hikd-voice` (or whose patterns include `hikd-voice/**`) with `moq auth sign` (or `@moq/auth sign`, or MoQ Studio `signMoqToken`). The signing JWK must be the key registered on that moq.pro project; cdn.moq.pro returns 401 for a token signed by a key it does not trust, including on `/anon`. Where to get the registered key: moq.pro project settings for the hikd-voice project (same account that already hosts `moq-time-for-goats` and `moqfeeder`). Do not reuse the paddock Worker `MOQ_JWT` (that one is subscribe-only for yard viewers).
 
 If `MOQ_RELAY_URL` is unset and a token is present, hikd-voice defaults to `https://cdn.moq.pro/hikd-voice`.

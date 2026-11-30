@@ -12,6 +12,7 @@
  * A future hang adapter can sit beside this without changing admission.
  */
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import * as Moq from "@moq/net";
 import type { IncomingCall, MediaFrame, TransportSession } from "./types.ts";
 import type { TrackCipher } from "./e2ee.ts";
@@ -65,9 +66,22 @@ export interface MoqRelayConnection {
 export const DEFAULT_ACCOUNT_MOQ_RELAY_URL = "https://cdn.moq.pro/hikd-voice";
 export const DEFAULT_MOQ_PROJECT = "hikd-voice";
 
-/** JWT for cdn.moq.pro/<project>. Prefer MOQ_RELAY_JWT; MOQ_TOKEN and MOQ_JWT are aliases. */
+/** JWT for cdn.moq.pro/<project>. Prefer MOQ_RELAY_JWT; MOQ_TOKEN and MOQ_JWT are aliases.
+ * MOQ_RELAY_JWT_FILE loads the token from a local file (mode 600 recommended) so it never
+ * has to sit in the process command line. */
 export function relayJwtFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return env.MOQ_RELAY_JWT?.trim() || env.MOQ_TOKEN?.trim() || env.MOQ_JWT?.trim() || undefined;
+  const inline = env.MOQ_RELAY_JWT?.trim() || env.MOQ_TOKEN?.trim() || env.MOQ_JWT?.trim() || undefined;
+  if (inline) return inline;
+  const file = env.MOQ_RELAY_JWT_FILE?.trim();
+  if (!file) return undefined;
+  const text = readFileSync(file, "utf8").trim();
+  return text || undefined;
+}
+
+/** Origin + path only. Never include the jwt query. */
+export function publicRelayUrl(url: URL | string): string {
+  const u = typeof url === "string" ? new URL(url) : url;
+  return u.origin + u.pathname;
 }
 
 export function relayUrlFromEnv(env: NodeJS.ProcessEnv = process.env): URL {

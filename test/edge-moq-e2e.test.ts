@@ -1,6 +1,6 @@
 /**
  * Simulated Telnyx media → edge → real moq.pro relay → mock GPU → back.
- * Run with MOQ_LIVE=1. Uses Kyle's account relay when MOQ_RELAY_JWT / MOQ_TOKEN is set;
+ * Run with MOQ_LIVE=1. Uses Kyle's account relay when MOQ_RELAY_JWT_FILE / MOQ_RELAY_JWT / MOQ_TOKEN is set;
  * otherwise cdn.moq.pro/anon (the public path). Never prints the token.
  */
 import { test } from "node:test";
@@ -48,7 +48,7 @@ async function waitFor<T>(fn: () => T | Promise<T>, timeoutMs = 25_000): Promise
 test("Telnyx media round-trips through the edge, real moq.pro, and a mock GPU for Mastra and Pipecat", { skip: !live, timeout: 120_000 }, async (t) => {
   const { pub, sign } = await ed25519Pair();
   const relay = relayUrlFromEnv();
-  const account = Boolean(process.env.MOQ_RELAY_JWT || process.env.MOQ_TOKEN || process.env.MOQ_JWT);
+  const account = Boolean(process.env.MOQ_RELAY_JWT || process.env.MOQ_TOKEN || process.env.MOQ_JWT || process.env.MOQ_RELAY_JWT_FILE);
   const core = await loadAudioCore();
   const codec = new TelephonyCodec(core, "PCMU", 8000, true);
   const payload = codec.encode(tone());
@@ -86,9 +86,22 @@ test("Telnyx media round-trips through the edge, real moq.pro, and a mock GPU fo
   async function roundTrip(framework: "mastra" | "pipecat", to: string, pipecatUrl?: string) {
     started.action = undefined;
     started.streamUrl = undefined;
-    const cfg = loadConfig({ ...env, GPU_FRAMEWORK: framework, ...(process.env.MOQ_RELAY_URL ? { MOQ_RELAY_URL: process.env.MOQ_RELAY_URL } : {}) });
+    const cfg = loadConfig({
+      ...env,
+      GPU_FRAMEWORK: framework,
+      ...(process.env.MOQ_RELAY_URL ? { MOQ_RELAY_URL: process.env.MOQ_RELAY_URL } : {}),
+      ...(process.env.MOQ_RELAY_JWT_FILE ? { MOQ_RELAY_JWT_FILE: process.env.MOQ_RELAY_JWT_FILE } : {}),
+      ...(process.env.MOQ_PRO_PROJECT ? { MOQ_PRO_PROJECT: process.env.MOQ_PRO_PROJECT } : {}),
+    });
     const gpu = await startGpuRuntime(cfg, { echo: true, pipecatUrl });
-    const edgeCfg = loadConfig({ ...env, GPU_FRAMEWORK: framework, PORT: "0" });
+    const edgeCfg = loadConfig({
+      ...env,
+      GPU_FRAMEWORK: framework,
+      PORT: "0",
+      ...(process.env.MOQ_RELAY_URL ? { MOQ_RELAY_URL: process.env.MOQ_RELAY_URL } : {}),
+      ...(process.env.MOQ_RELAY_JWT_FILE ? { MOQ_RELAY_JWT_FILE: process.env.MOQ_RELAY_JWT_FILE } : {}),
+      ...(process.env.MOQ_PRO_PROJECT ? { MOQ_PRO_PROJECT: process.env.MOQ_PRO_PROJECT } : {}),
+    });
     const edge = await createEdgeBridge(edgeCfg, {
       telnyx: new TelnyxClient("KEY", "https://telnyx.test/v2", fakeFetch),
     });

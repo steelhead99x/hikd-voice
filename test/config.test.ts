@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { llmProviderOptions } from "../src/agent/index.ts";
 import { loadConfig } from "../src/config.ts";
+import { writeFileSync, unlinkSync } from "node:fs";
 import { baseEnv } from "./helpers.ts";
 
 test("config accepts a valid env", () => {
@@ -61,4 +62,17 @@ test("a moq.pro account token selects the hikd-voice relay path instead of anon"
   assert.equal(account.moqRelay?.jwt, "test-jwt-not-a-real-token");
   const explicit = loadConfig(baseEnv({ MOQ_RELAY_URL: "https://cdn.moq.pro/hikd-voice", MOQ_RELAY_JWT: "test-jwt-not-a-real-token" }));
   assert.equal(explicit.moqRelay?.url, "https://cdn.moq.pro/hikd-voice");
+});
+
+
+test("MOQ_RELAY_JWT_FILE loads a token without putting it in the command line", () => {
+  const file = "/tmp/hikd-voice-test-moq.jwt";
+  writeFileSync(file, "test-jwt-from-file-not-real\n", { mode: 0o600 });
+  try {
+    const c = loadConfig(baseEnv({ MOQ_RELAY_JWT_FILE: file }));
+    assert.equal(c.moqRelay?.url, "https://cdn.moq.pro/hikd-voice");
+    assert.equal(c.moqRelay?.jwt, "test-jwt-from-file-not-real");
+  } finally {
+    unlinkSync(file);
+  }
 });
