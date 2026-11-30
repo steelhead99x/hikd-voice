@@ -90,10 +90,10 @@ export async function subscribeTrack(
       try {
         const active = await waitForActive(remote, timeoutMs);
         if (stopped) return;
-        const sub = active.track(trackName).subscribe(offerSubscribeOptions());
+        const sub = active.track(trackName).subscribe(offerSubscribeOptions()).ordered();
         for (;;) {
           if (stopped) return;
-          const group = await sub.recvGroup();
+          const group = await sub.nextGroup();
           if (!group) break;
           for (;;) {
             const frame = await group.readFrame();

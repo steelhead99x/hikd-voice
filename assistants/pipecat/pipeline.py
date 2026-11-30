@@ -282,6 +282,7 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
     history: list[dict] = []
     greeted = False
     audio_frames = 0
+    idle_flush: asyncio.TimerHandle | None = None
     turn_end_ms = int(os.environ.get("TURN_END_SILENCE_MS", "260"))
     energy = int(os.environ.get("PIPECAT_VAD_RMS", "250"))
 
@@ -300,7 +301,10 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
         greeted = True
 
     async def flush_turn():
-        nonlocal buf, voiced, silence_ms
+        nonlocal buf, voiced, silence_ms, idle_flush
+        if idle_flush is not None:
+            idle_flush.cancel()
+            idle_flush = None
         if not buf:
             return
         pcm = bytes(buf)
@@ -367,6 +371,14 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
                 silence_ms += dur_ms
                 if silence_ms >= turn_end_ms:
                     await flush_turn()
+            if voiced and silence_ms < turn_end_ms:
+                if idle_flush is not None:
+                    idle_flush.cancel()
+                loop = asyncio.get_running_loop()
+                idle_flush = loop.call_later(
+                    turn_end_ms / 1000.0,
+                    lambda: asyncio.create_task(flush_turn()),
+                )
             if audio_frames in (1, 10, 50) or audio_frames % 200 == 0:
                 log_event(pipecat="audio", frames=audio_frames, bytes=len(buf), rms=round(rms, 1), voiced=voiced, silenceMs=round(silence_ms, 1))
         elif typ == "end":
