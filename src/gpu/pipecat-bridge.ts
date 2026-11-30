@@ -7,7 +7,7 @@ import type { Config } from "../config.ts";
 import type { Logger } from "../security/redact.ts";
 import type { CallSession } from "../session/call.ts";
 import type { TransportSession } from "../transport/types.ts";
-import { startMastraMoqSession } from "./run-session.ts";
+import { startVoiceMoqSession } from "./run-session.ts";
 
 type BridgedTransport = TransportSession & { close?: () => void };
 import { bytesToBase64, base64ToBytes } from "../security/ed25519.ts";
@@ -149,7 +149,7 @@ export function connectPipecatWithSharedCore(opts: {
   });
   const ready = bridge.ready.then(async () => {
     if (closed) throw new Error("Pipecat speech frontend closed during startup");
-    session = await startMastraMoqSession({
+    session = await startVoiceMoqSession({
       cfg: opts.cfg, transport: opts.moq, templateId: opts.templateId, log: opts.log,
       transcriptInput: true, onEnded: bridge.close,
     });

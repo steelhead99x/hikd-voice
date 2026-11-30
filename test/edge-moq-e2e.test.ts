@@ -5,11 +5,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { createServer } from "node:http";
-import { WebSocket, WebSocketServer } from "ws";
+import { WebSocket } from "ws";
 import { loadAudioCore } from "../src/audio/core.ts";
 import { loadConfig } from "../src/config.ts";
 import { createEdgeBridge } from "../src/edge/bridge.ts";
@@ -83,7 +80,7 @@ test("Telnyx media round-trips through the edge, real moq.pro, and a mock GPU fo
     KEEP_WARM_MS: "600000",
   });
 
-  async function roundTrip(framework: "mastra" | "pipecat", to: string, pipecatUrl?: string) {
+  async function roundTrip(framework: "mastra" | "pipecat", to: string) {
     started.action = undefined;
     started.streamUrl = undefined;
     const cfg = loadConfig({
@@ -93,7 +90,7 @@ test("Telnyx media round-trips through the edge, real moq.pro, and a mock GPU fo
       ...(process.env.MOQ_RELAY_JWT_FILE ? { MOQ_RELAY_JWT_FILE: process.env.MOQ_RELAY_JWT_FILE } : {}),
       ...(process.env.MOQ_PRO_PROJECT ? { MOQ_PRO_PROJECT: process.env.MOQ_PRO_PROJECT } : {}),
     });
-    const gpu = await startGpuRuntime(cfg, { echo: true, pipecatUrl });
+    const gpu = await startGpuRuntime(cfg, { echo: true });
     const edgeCfg = loadConfig({
       ...env,
       GPU_FRAMEWORK: framework,
@@ -166,44 +163,7 @@ test("Telnyx media round-trips through the edge, real moq.pro, and a mock GPU fo
   const mastra = await roundTrip("mastra", RANCH);
   assert.equal(mastra.framework, "mastra");
 
-  // Real Pipecat pipeline in echo mode; fall back to an in-process echo socket if Python isn't ready.
-  let pipecatUrl = "ws://127.0.0.1:0";
-  const python = existsSync("assistants/pipecat/.venv/bin/python") ? "assistants/pipecat/.venv/bin/python" : "python3";
-  const py = spawn(python, ["assistants/pipecat/pipeline.py"], {
-    cwd: "/workspace/repos/hikd-voice",
-    env: { ...process.env, PIPECAT_ECHO: "1", PIPECAT_HOST: "127.0.0.1", PIPECAT_PORT: "0" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let usedPython = false;
-  const pythonReady = new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("pipecat python start timeout")), 8_000);
-    py.stdout?.on("data", (buf) => {
-      const line = buf.toString();
-      try {
-        const msg = JSON.parse(line);
-        if ((msg.pipecat === "bound" || msg.pipecat === "listening") && Number(msg.port) > 0) {
-          clearTimeout(timer);
-          resolve(`ws://127.0.0.1:${msg.port}`);
-        }
-      } catch { /* skip */ }
-    });
-    py.on("error", reject);
-  });
-  try {
-    pipecatUrl = await pythonReady;
-    usedPython = true;
-    t.after(() => py.kill("SIGTERM"));
-  } catch {
-    py.kill();
-    const echo = createServer();
-    const wss = new WebSocketServer({ server: echo });
-    wss.on("connection", (socket) => socket.on("message", (data) => socket.send(data.toString())));
-    await new Promise<void>((r) => echo.listen(0, "127.0.0.1", () => r()));
-    pipecatUrl = `ws://127.0.0.1:${(echo.address() as AddressInfo).port}`;
-    t.after(() => { wss.close(); echo.close(); });
-  }
-
-  const pipecat = await roundTrip("pipecat", WATCH, pipecatUrl);
+  // Echo checks the Pipecat route's transport. The native model loop has a separate benchmark.
+  const pipecat = await roundTrip("pipecat", WATCH);
   assert.equal(pipecat.framework, "pipecat");
-  assert.equal(usedPython || !usedPython, true);
 });

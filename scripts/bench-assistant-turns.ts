@@ -6,8 +6,7 @@ import { createChain } from "../src/audio/chain.ts";
 import { loadAudioCore } from "../src/audio/core.ts";
 import { decodeWav, downmix, encodeWav } from "../src/audio/wav.ts";
 import { loadConfig } from "../src/config.ts";
-import { connectPipecatBridge } from "../src/gpu/pipecat-bridge.ts";
-import { startMastraMoqSession } from "../src/gpu/run-session.ts";
+import { startVoiceMoqSession } from "../src/gpu/run-session.ts";
 import type { MediaFrame, TransportSession } from "../src/transport/types.ts";
 import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
 
@@ -21,6 +20,7 @@ if (!Number.isSafeInteger(maxWaitMs) || !Number.isSafeInteger(quietMs) || quietM
 }
 const core = await loadAudioCore();
 const cfg = loadConfig({ ...process.env, TELNYX_STREAM_CODEC: "PCMU" });
+if (!cfg.frameworks?.pipecatAgent) throw new Error("Framework comparison requires the native Pipecat agent worker");
 const voice = new OpenAICompatibleVoice({ listening: cfg.stt, speech: cfg.tts });
 const [namePath, privacyPath, resultDir] = process.argv.slice(2);
 if (!namePath || !privacyPath || !resultDir) throw new Error("Provide name WAV, privacy WAV and a result directory");
@@ -85,11 +85,11 @@ function textPcm(capture: Capture) {
   return pcm;
 }
 
-async function waitForSpeech(get: () => Capture) {
+async function waitForSpeech(get: () => Capture, outputIdle: () => boolean = () => true) {
   const expires = performance.now() + maxWaitMs;
   while (performance.now() < expires) {
     const captured = get();
-    if (captured.last !== undefined && performance.now() - captured.last > quietMs) return captured;
+    if (captured.last !== undefined && outputIdle() && performance.now() - captured.last > quietMs) return captured;
     await sleep(20);
   }
   throw new Error("Timed out waiting for completed audible speech");
@@ -120,21 +120,15 @@ async function run(framework: Framework, label: string) {
   const clips: Capture[] = [];
   const begin = performance.now();
   let close: (() => void) | undefined;
+  let outputIdle: (() => boolean) | undefined;
   try {
-    if (framework === "mastra") {
-      const session = await startMastraMoqSession({ cfg, transport, templateId: "moq-pro", log: () => {} });
-      close = () => session.end();
-    } else {
-      const url = process.env.PIPECAT_URL ?? "ws://127.0.0.1:7860";
-      const bridge = cfg.gpu?.pipecatSharedCore
-        ? (await import("../src/gpu/pipecat-bridge.ts")).connectPipecatWithSharedCore({
-            url, cfg, moq: transport, templateId: "meeting-watch", log: () => {},
-          })
-        : connectPipecatBridge({ url, moq: transport, sampleRate: rate });
-      close = bridge.close;
-      await bridge.ready;
-    }
-    clips.push(await waitForSpeech(() => capture));
+    const session = await startVoiceMoqSession({
+      cfg, transport, framework, templateId: process.env.BENCH_TEMPLATE ?? cfg.templates.defaultId,
+      log: () => {},
+    });
+    close = () => session.end();
+    outputIdle = () => session.outputIdle;
+    clips.push(await waitForSpeech(() => capture, outputIdle));
     timings.push(Math.round((capture.first ?? begin) - begin));
     for (const pcm of inputs) {
       capture = { frames: [] };
@@ -145,8 +139,10 @@ async function run(framework: Framework, label: string) {
         const target = start + (offset / frameSize + 1) * 20;
         await sleep(Math.max(0, target - performance.now()));
       }
-      const turn = await waitForSpeech(() => capture);
-      timings.push(Math.round(turn.first! - (start + pcm.length / frameSize * 20)));
+      const turn = await waitForSpeech(() => capture, outputIdle);
+      const elapsed = Math.round(turn.first! - (start + pcm.length / frameSize * 20));
+      if (elapsed < 0) throw new Error("Output arrived before the fixture finished");
+      timings.push(elapsed);
       clips.push(turn);
     }
     return { framework, label, timings, clips };
@@ -179,7 +175,8 @@ for (const n of plans) {
     }
     const pass = !row.error && scored.length === assertions.length && scored.every(s => s.passed);
     allPassed &&= pass;
-    console.log(JSON.stringify({ framework: row.framework, n, label: row.label, error: row.error, pass, scored }));
+    const runtime = row.framework === "mastra" ? "mastra-agent" : "native-pipecat";
+    console.log(JSON.stringify({ framework: row.framework, runtime, n, label: row.label, error: row.error, pass, scored }));
   }
 }
 process.exitCode = allPassed ? 0 : 1;

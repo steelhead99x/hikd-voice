@@ -1,37 +1,9 @@
-# Assistant A — Python speech frontend
+# Native Pipecat assistant
 
-With `PIPECAT_SHARED_CORE=true` on the GPU unit, the Python process detects speech and transcribes it. The same Node conversation session used by Mastra owns caller state, memory, tool execution, readback, response audio, and recording consent.
+The native Pipecat worker uses a Pipecat pipeline and OpenAI-compatible LLM service for streamed responses and tool selection. Mastra runs its own Agent on the other numbers. The calling service provides the same template, recent call history and available tools to both runtimes. Both use the same speech providers, readback, and confirmation before external writes.
 
-- Calendar booking and callback delivery when the configured backends are available
-- Recruiter guardrails and no default transfer (shield Kyle)
-- Name first, then Kyle/KD only if asked
-- Caller-name blacklist from `CALLER_NAME_BLACKLIST` / `CALLER_NAME_BLACKLIST_FILE` (never in the repo)
+Install the pinned worker dependencies in an isolated Python environment and run `python assistants/pipecat/native_agent.py`. Configure `LLM_BASE_URL`, `LLM_MODEL`, and optionally `LLM_API_KEY` and `LLM_REASONING_EFFORT`. Use the same model settings on the Node service. The worker listens on loopback at port 17865 by default. Store a random base64url credential in a private file, and set `PIPECAT_AGENT_TOKEN_FILE` on both services. Set `PIPECAT_AGENT_URL=ws://127.0.0.1:17865/agent` on Node. The worker checks the requested model against its own configuration.
 
-Proposed number split (override with `NUMBER_FRAMEWORKS`):
+The older `pipeline.py` remains available for standalone speech experiments. Its transcript mode runs a Mastra agent behind the Python frontend. Use `native_agent.py` for framework comparisons.
 
-| Number | Persona | Framework |
-|---|---|---|
-| +1 628 Ranch Desk | Ranch Desk | Mastra (B) |
-| +1 213 Job Assistant | Job Assistant | Mastra (B) |
-| +1 661 Meeting Watch | Meeting Watch | Pipecat (A) |
-| +1 747 Night Operator | Night Operator | Pipecat (A) |
-
-Export the current instructions and tools:
-
-```
-npx tsx scripts/export-assistant-core.ts > assistants/pipecat/core-manifest.json
-```
-
-`screening.py` must stay behavior-identical to `src/assistant/screening.ts`. Run its tests with `python3 assistants/pipecat/screening_test.py`.
-
-## Live runner
-
-The GPU process (`GPU_FRAMEWORK=pipecat`) decrypts MoQ audio and bridges PCM to this pipeline:
-
-```
-python3 assistants/pipecat/pipeline.py
-# PIPECAT_URL=ws://127.0.0.1:7860 on the GPU
-# PIPECAT_SHARED_CORE=true on the GPU
-```
-
-The localhost protocol negotiates transcript mode at startup. The Python frontend sends speech-start and transcript events over that same socket. The shared core plays the confirmation readback before it accepts a write. `PIPECAT_SHARED_CORE=false` retains the older independent Python generation mode for compatibility and comparison. That mode has no tool or recording delivery integration.
+Run the two text suites by setting `EVAL_FRAMEWORK=mastra` or `EVAL_FRAMEWORK=pipecat` and selecting `EVAL_VARIANT=baseline` and `paraphrase`. The fixtures use disposable receivers. The spoken harness `scripts/bench-assistant-turns.ts` requires the native Pipecat worker. [Production bindings](../../docs/reference/production-lines.md)

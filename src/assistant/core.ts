@@ -24,10 +24,10 @@ export const TEMPLATE_ALIASES: Record<string, string> = {
 
 /** Documented production bindings. Applied only via NUMBER_TEMPLATES / overlays, never as silent defaults. */
 export const PRODUCTION_LINE_BINDINGS = [
-  { e164: "+16285611999", npa: "628", templateId: "moq-pro", alias: "ranch-desk", name: "Ranch Desk" },
-  { e164: "+12138741086", npa: "213", templateId: "job-assistant", name: "Job Assistant" },
-  { e164: "+16615420572", npa: "661", templateId: "meeting-watch", name: "Meeting Watch" },
-  { e164: "+17472917012", npa: "747", templateId: "night-operator", name: "Night Operator" },
+  { e164: "+16285611999", npa: "628", templateId: "kds-assistant" },
+  { e164: "+12138741086", npa: "213", templateId: "kds-assistant" },
+  { e164: "+16615420572", npa: "661", templateId: "kds-assistant" },
+  { e164: "+17472917012", npa: "747", templateId: "kds-assistant" },
 ] as const;
 
 export function resolveTemplateId(id: string): string {

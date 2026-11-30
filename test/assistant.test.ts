@@ -13,8 +13,8 @@ import { recruiterPrivacyReply } from "../src/assistant/recruiter.ts";
 import { callerNameFromIntroduction } from "../src/assistant/screening.ts";
 import { BUILTIN_TEMPLATE_DIR, loadTemplates, parseNumberBindings, renderInstructions } from "../src/templates/index.ts";
 
-test("every production line uses the shared booking core and keeps its role", () => {
-  const templates = loadTemplates();
+test("all production lines use the same KD assistant context", () => {
+  const templates = loadTemplates([BUILTIN_TEMPLATE_DIR, join(BUILTIN_TEMPLATE_DIR, "../overlays/hikd")]);
   assert.equal(resolveTemplateId("ranch-desk"), "moq-pro");
   assert.equal(templates.get("ranch-desk"), templates.get("moq-pro"));
 
@@ -43,6 +43,7 @@ test("every production line uses the shared booking core and keeps its role", ()
     assert.match(prompt, /get_available_times/);
     assert.ok(t!.tools.includes("book_meeting"));
     assert.ok(t!.tools.includes("get_available_times"));
+    assert.equal(t!.id, "kds-assistant");
     assert.equal(productionTemplateForNumber(line.e164)?.templateId, line.templateId);
   }
 
@@ -74,12 +75,12 @@ test("production calendar URLs match the Telnyx assistant webhooks", () => {
 });
 
 
-test("greetings ask for the caller's name and do not speak the owner name first", () => {
-  const templates = loadTemplates();
+test("the live greeting introduces KD's Assistant and asks for the caller's name", () => {
+  const templates = loadTemplates([BUILTIN_TEMPLATE_DIR, join(BUILTIN_TEMPLATE_DIR, "../overlays/hikd")]);
   for (const line of PRODUCTION_LINE_BINDINGS) {
     const greeting = templates.get(line.templateId)!.greeting ?? "";
     assert.match(greeting, /May I have your name/);
-    assert.doesNotMatch(greeting, /\{ownerShort\}|\{ownerName\}|Kyle|KD/);
+    assert.match(greeting, /^This is KD's assistant\./);
   }
 });
 

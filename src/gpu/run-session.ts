@@ -3,6 +3,8 @@
  * Audio is already decrypted by the transport.
  */
 import { createCallAgent, llmProviderOptions } from "../agent/index.ts";
+import { createPipecatTurnAgent } from "../agent/pipecat.ts";
+import type { AssistantFramework } from "../assistant/frameworks.ts";
 import { loadAudioCore } from "../audio/core.ts";
 import { CalendarClient } from "../calendar/client.ts";
 import type { Config } from "../config.ts";
@@ -50,13 +52,14 @@ function cachedGreeting(cfg: Config, voice: OpenAICompatibleVoice, greeting: str
   return pending;
 }
 
-export async function startMastraMoqSession(opts: {
+export async function startVoiceMoqSession(opts: {
   cfg: Config;
   transport: TransportSession;
   templateId?: string;
   log?: Logger;
   onEnded?: () => void;
   transcriptInput?: boolean;
+  framework?: AssistantFramework;
 }): Promise<CallSession> {
   const cfg = opts.cfg;
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: false });
@@ -102,7 +105,13 @@ export async function startMastraMoqSession(opts: {
     },
     cfg.allowedTools,
   );
-  const agent = createCallAgent({ cfg, name: agentName, instructions: renderInstructions(t, vars, ctxLines.join("\n")), tools, memory });
+  const instructions = renderInstructions(t, vars, ctxLines.join("\n"));
+  const nativePipecat = cfg.frameworks?.pipecatAgent;
+  const sharedHistoryLimit = nativePipecat ? t.memory.lastMessages : undefined;
+  if (opts.framework === "pipecat" && !nativePipecat) throw new Error("Native Pipecat requires an agent worker");
+  const agent = opts.framework === "pipecat" && nativePipecat
+    ? createPipecatTurnAgent(nativePipecat, instructions, tools)
+    : createCallAgent({ cfg, name: agentName, instructions, tools, memory: sharedHistoryLimit ? undefined : memory });
   const greeting = fill(t.greeting, { ...vars, callerFirstNameComma: "," });
   // Templates may include a caller-name placeholder. Cache only greetings with no caller data.
   const greetingAudio = t.greeting.includes("callerFirstName") ? undefined : () => cachedGreeting(cfg, voice, greeting, voiceName);
@@ -111,6 +120,7 @@ export async function startMastraMoqSession(opts: {
     core,
     codec,
     agent,
+    sharedHistoryLimit,
     voice,
     completeConfirmation,
     preferredTool,

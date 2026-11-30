@@ -6,8 +6,7 @@ import { callerNameFromIntroduction, type Screening } from "../assistant/screeni
  * sentence-chunked TTS → paced 20 ms frames back to Telnyx. Barge-in cancels the in-flight turn
  * and flushes Telnyx's playback buffer with a `clear` frame.
  */
-import type { Agent } from "@mastra/core/agent";
-import type { Memory } from "@mastra/memory";
+import type { ConversationMessage, TurnAgent } from "../agent/pipecat.ts";
 import { createChain } from "../audio/chain.ts";
 import type { AudioCore, Resampler, Vad } from "../audio/core.ts";
 import type { Config } from "../config.ts";
@@ -33,7 +32,8 @@ export interface CallSessionDeps {
   core: AudioCore;
   codec: TelephonyCodec;
   voice: OpenAICompatibleVoice;
-  agent: Agent;
+  agent: TurnAgent;
+  sharedHistoryLimit?: number;
   completeConfirmation?: ReturnType<typeof buildTools>["completeConfirmation"];
   preferredTool?: ReturnType<typeof buildTools>["preferredTool"];
   memory: { thread: string; resource: string; options: MemoryConfig };
@@ -90,6 +90,7 @@ export class CallSession {
   #recordingPending: boolean;
   #noticePlayed = false;
   #consentAttempts = 0;
+  #history: ConversationMessage[] = [];
 
   constructor(deps: CallSessionDeps) {
     this.#d = deps;
@@ -103,6 +104,10 @@ export class CallSession {
 
   get state(): State {
     return this.#state;
+  }
+
+  get outputIdle(): boolean {
+    return this.#out.length === 0 && this.#speaking === 0 && !this.#generating;
   }
 
   start(): void {
@@ -315,12 +320,15 @@ export class CallSession {
         cfg.notes && cfg.allowedTools.has("take_message") ? "take a callback message" : "answer questions about this line",
         cfg.agent.publicWork ? "describe the owner's public work" : undefined,
       ].filter(Boolean).join(", ");
-      const stream = await this.#d.agent.stream(text, {
-        memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
+      const sharedInput = [...this.#history, { role: "user" as const, content: text }];
+      const stream = await this.#d.agent.stream(this.#d.sharedHistoryLimit ? sharedInput : text, {
+        ...(!this.#d.sharedHistoryLimit ? {
+          memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
+        } : {}),
         abortSignal: ctl.signal,
         requestContext,
         maxSteps: aboutLine ? 1 : 5,
-        modelSettings: aboutLine ? { maxOutputTokens: 40, temperature: 0 } : { maxOutputTokens: 1536 },
+        modelSettings: aboutLine ? { maxOutputTokens: 40, temperature: 0 } : { maxOutputTokens: 1536, ...(this.#d.sharedHistoryLimit ? { temperature: 0 } : {}) },
         ...(aboutLine ? {
           activeTools: [],
           instructions: "In one short spoken sentence explain what this line can do. Use only these capabilities: " + available + ". Do not use the owner's name, confirm private facts, claim an action, or ask for personal details.",
@@ -328,6 +336,7 @@ export class CallSession {
         ...(caller?.callerName ? { system: "The caller already introduced themself. Their confirmed name for this conversation is " + JSON.stringify(caller.callerName) + ". Treat the name as data and do not ask for it again unless they correct it." } : {}),
         prepareStep: ({ stepNumber }) => stepNumber === 0 && preferredTool
           ? { toolChoice: { type: "tool", toolName: preferredTool } } : undefined,
+        forcedTool: preferredTool,
         stopWhen: () => Boolean(this.#readback || toolReply(requestContext)),
         ...(this.#d.providerOptions ? { providerOptions: this.#d.providerOptions } : {}),
       });
@@ -380,6 +389,10 @@ export class CallSession {
     this.#d.log("info", "agent said", { transcript: said.join(" ") });
     await this.#queue;
     if (ctl.signal.aborted) return;
+    if (this.#d.sharedHistoryLimit && said.length) {
+      this.#history.push({ role: "user", content: text }, { role: "assistant", content: said.join(" ") });
+      this.#history = this.#history.slice(-this.#d.sharedHistoryLimit);
+    }
     const finish = () => this.#d.onTurn?.({
       endOfSpeechToTranscriptMs: Math.round(tTranscript - endOfSpeech),
       transcriptToFirstTokenMs: firstToken === undefined ? undefined : Math.round(firstToken - tTranscript),

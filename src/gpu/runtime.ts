@@ -17,8 +17,7 @@ import {
 } from "./control.ts";
 import { offerBroadcastPath } from "../transport/moq-relay.ts";
 import type { GpuId } from "./health.ts";
-import { connectPipecatBridge, connectPipecatWithSharedCore } from "./pipecat-bridge.ts";
-import { startMastraMoqSession } from "./run-session.ts";
+import { startVoiceMoqSession } from "./run-session.ts";
 import { startKeepWarm, type WarmStatus } from "./warmup.ts";
 import { recordingOutbox } from "../voice/recording.ts";
 
@@ -26,14 +25,12 @@ export interface GpuRuntime {
   stop(): Promise<void>;
 }
 
-export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: boolean; pipecatUrl?: string } = {}): Promise<GpuRuntime> {
+export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: boolean } = {}): Promise<GpuRuntime> {
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: false });
   if (!cfg.e2eeRootSecret) throw new Error("E2EE_ROOT_SECRET is required on the GPU");
   const gpuId = (cfg.gpu?.id ?? "gaming-001") as GpuId;
   const framework = (cfg.gpu?.framework ?? "mastra") as AssistantFramework;
-  if (cfg.recording && framework === "pipecat" && !cfg.gpu?.pipecatSharedCore) {
-    throw new Error("Recording with Pipecat requires PIPECAT_SHARED_CORE");
-  }
+  if (framework === "pipecat" && !opts.echo && !cfg.frameworks?.pipecatAgent) throw new Error("Pipecat GPU worker requires the native agent service");
   const recordings = cfg.recording ? recordingOutbox(cfg.recording, log) : undefined;
   const rind = await loadRind();
   const root = parseRootSecret(cfg.e2eeRootSecret);
@@ -105,16 +102,7 @@ export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: 
           transport.onEnded(done);
           return;
         }
-        if (framework === "pipecat") {
-          const url = opts.pipecatUrl ?? process.env.PIPECAT_URL?.trim() ?? "ws://127.0.0.1:7860";
-          const bridge = cfg.gpu?.pipecatSharedCore
-            ? connectPipecatWithSharedCore({ url, cfg, moq: transport, templateId: offer.templateId, log, onClose: done })
-            : connectPipecatBridge({ url, moq: transport, sampleRate: cfg.telnyx.sampleRate, onClose: done });
-          closeSession = bridge.close;
-          await bridge.ready;
-          return;
-        }
-        const session = await startMastraMoqSession({ cfg, transport, templateId: offer.templateId, log, onEnded: done });
+        const session = await startVoiceMoqSession({ cfg, transport, templateId: offer.templateId, log, onEnded: done, framework });
         closeSession = () => session.end();
         if (!calls.has(offer.callId)) session.end();
       } catch (error) {

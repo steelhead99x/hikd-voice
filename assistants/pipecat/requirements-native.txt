@@ -1,0 +1,2 @@
+pipecat-ai==1.17.0
+websockets>=14,<16

@@ -34,7 +34,7 @@ function containerEnv(env: Env): Record<string, string> {
     LLM_BASE_URL: "https://llm.invalid.hikd.ai/v1",
     LLM_MODEL: "qwen3-4b-instruct-2507",
     ALLOWED_NUMBERS: "+16285611999,+12138741086,+16615420572,+17472917012",
-    NUMBER_TEMPLATES: "+16285611999=ranch-desk,+12138741086=job-assistant,+16615420572=meeting-watch,+17472917012=night-operator",
+    NUMBER_TEMPLATES: "+16285611999=kds-assistant,+12138741086=kds-assistant,+16615420572=kds-assistant,+17472917012=kds-assistant",
     NUMBER_FRAMEWORKS: "+16285611999=mastra,+12138741086=mastra,+16615420572=pipecat,+17472917012=pipecat",
     ALLOW_SIMULATED_CALLS: "true",
     SIM_CALL_TOKEN: env.SIM_CALL_TOKEN,

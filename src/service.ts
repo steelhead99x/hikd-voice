@@ -11,6 +11,8 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Memory } from "@mastra/memory";
 import { createCallAgent, llmProviderOptions } from "./agent/index.ts";
+import { createPipecatTurnAgent } from "./agent/pipecat.ts";
+import { parseFrameworkBindings, type AssistantFramework } from "./assistant/frameworks.ts";
 import { loadAudioCore, type AudioCore } from "./audio/core.ts";
 import { recordingOutbox } from "./voice/recording.ts";
 import { CalendarClient } from "./calendar/client.ts";
@@ -40,6 +42,7 @@ interface PendingCall {
   from?: string;
   to?: string;
   template: Template;
+  framework: AssistantFramework;
   expires: ReturnType<typeof setTimeout>;
   session?: CallSession;
   socket?: WebSocket;
@@ -77,6 +80,17 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   const templates = loadTemplates(templateSearchDirs(cfg.templates.dirs));
   if (!templates.has(cfg.templates.defaultId)) throw new Error(`DEFAULT_TEMPLATE ${cfg.templates.defaultId} not found`);
   for (const id of cfg.templates.numberBindings.values()) if (!templates.has(id)) throw new Error(`NUMBER_TEMPLATES: unknown template ${id}`);
+  const frameworkBindings = cfg.frameworks?.numberBindingsRaw ? parseFrameworkBindings(cfg.frameworks.numberBindingsRaw, false) : undefined;
+  if (frameworkBindings) {
+    if (!cfg.security.allowedNumbers.size || [...cfg.security.allowedNumbers].some(number => !frameworkBindings.has(number))) {
+      throw new Error("Explicit phone framework routing requires a framework for every allowed number");
+    }
+    const paired = [...cfg.security.allowedNumbers].some(number => frameworkBindings.get(number) === "pipecat");
+    if (paired && !cfg.frameworks?.pipecatAgent) throw new Error("Pipecat phone routes require PIPECAT_AGENT_URL");
+    if (paired && new Set([...cfg.security.allowedNumbers].map(number => templateFor(number).id)).size !== 1) {
+      throw new Error("Paired phone frameworks must share one assistant template");
+    }
+  }
   let memory: Memory | undefined = opts.memory;
   const getMemory = () => (memory ??= createMemory(cfg));
   const calendar = cfg.calendar ? new CalendarClient({ ...cfg.calendar, fetch: opts.fetch }) : undefined;
@@ -133,6 +147,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
           from: ev.from,
           to: ev.to,
           template,
+          framework: (ev.to && frameworkBindings?.get(ev.to)) || "mastra",
           expires: setTimeout(() => {
             removeCall(call);
             void telnyx.hangup(call.callControlId).catch(() => {});
@@ -146,7 +161,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
           url.searchParams.set("call", ev.callControlId);
           url.searchParams.set("token", token);
           await telnyx.answer(ev.callControlId, { streamUrl: url.toString(), encoding: cfg.telnyx.encoding, sampleRate: cfg.telnyx.sampleRate });
-          log("info", "answered", { call: cid, template: template.id });
+          log("info", "answered", { call: cid, template: template.id, framework: call.framework });
         } catch (err) {
           removeCall(call);
           log("error", "answer failed", { call: cid, err: String((err as Error).message) });
@@ -197,7 +212,8 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   async function startSession(call: PendingCall, ws: WebSocket): Promise<CallSession> {
     const t = call.template;
     const core = await getCore();
-    const mem = getMemory();
+    const sharedHistoryLimit = cfg.frameworks?.pipecatAgent ? t.memory.lastMessages : undefined;
+    const mem = sharedHistoryLimit ? undefined : getMemory();
     const caller = call.from ? normalizeNanp(call.from) ?? (/^\+\d{6,15}$/.test(call.from) ? call.from : undefined) : undefined;
     const thread = `call_${crypto.randomUUID()}`;
     // A signed carrier event authenticates the event source, not the caller's identity.
@@ -233,7 +249,10 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       },
       cfg.allowedTools,
     );
-    const agent = createCallAgent({ cfg, name: agentName, instructions: renderInstructions(t, vars, ctxLines.join("\n")), tools, memory: mem });
+    const instructions = renderInstructions(t, vars, ctxLines.join("\n"));
+    const agent = call.framework === "pipecat"
+      ? createPipecatTurnAgent(cfg.frameworks!.pipecatAgent!, instructions, tools)
+      : createCallAgent({ cfg, name: agentName, instructions, tools, memory: mem });
     const voice = new OpenAICompatibleVoice({
       listening: { ...cfg.stt, language: cfg.stt.language },
       speech: { ...cfg.tts, voice: voiceName },
@@ -251,6 +270,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       codec,
       voice,
       agent,
+      sharedHistoryLimit,
       completeConfirmation,
       preferredTool,
       memory: { thread, resource, options: memoryOptions(t.memory, cfg) },
@@ -269,7 +289,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         opts.onTurn?.(call.callControlId, timing);
       },
     });
-    log("info", "session started", { call: cid, template: t.id, voice: voiceName });
+    log("info", "session started", { call: cid, template: t.id, framework: call.framework, voice: voiceName });
     return session;
   }
 

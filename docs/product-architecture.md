@@ -1,5 +1,9 @@
 # Voice products and architecture handoff
 
+The live phone design uses two implementations of KD's Assistant. Both use the same Telnyx-derived context and capabilities. Mastra answers 213 and 628. Native Pipecat answers 661 and 747. The product prototypes below record earlier experiments. [Production bindings](reference/production-lines.md)
+
+## Earlier product prototypes
+
 Pilot **Night Operator** and **Job Assistant** together. Night Operator tests whether a confirmed callback reaches its recipient. Job Assistant tests a calendar write and what happens when two callers choose the same slot. Ranch Desk and Meeting Watch can share the intake path while their specialized backends mature.
 
 ## Product decisions
@@ -41,14 +45,9 @@ Run the unchanged scenario suite first, then hold back new phrasings for correct
 
 [Per-case results and voice traces](benchmarks/local-rtx5070-2026-11-29.json) · [Named failures and tuning history](benchmarks/local-rtx5070-failures-2026-11-29.md) · [Runtime limits](limits.md)
 
-## Two assistants, gaming-001, name-first and E2EE
+## Paired assistant runtimes
 
-The four numbers run to two assistants that share this core. The proposed split (override with `NUMBER_FRAMEWORKS`):
-
-- Assistant B, Mastra (`hikd-voice`): +1 628 Ranch Desk, +1 213 Job Assistant
-- Assistant A, Pipecat (`assistants/pipecat`): +1 661 Meeting Watch, +1 747 Night Operator
-
-In shared-core mode both use the same confirmation-aware Node tools for calendar bookings and callback notes. The Python frontend owns speech detection and STT, and the shared Mastra session owns policy, memory and reply audio. They ask for the caller's name first and can give the configured public-work answer afterward. A caller-name blacklist is loaded from `CALLER_NAME_BLACKLIST` or `CALLER_NAME_BLACKLIST_FILE`. Blacklisted callers get a generic office deflection, cannot book, and have their message flagged. Calendar and note writes require their respective backend. Call recording is disabled in the current live service. [Call recording email](call-recording-email.md)
+Both runtimes use the `kds-assistant` overlay, the same bounded history from this call, and a common gate for calendar and callback writes. The Mastra Agent and native Pipecat LLM pipeline each perform their own streamed model turns. The carrier service handles admission, speech providers, barge-in, and playback for both. Recording is disabled in the live service.
 
 ### UC booking
 

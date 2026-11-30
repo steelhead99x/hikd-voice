@@ -88,7 +88,7 @@ export interface Config {
   e2eeRootSecret?: string;
   /** Comma-separated caller-name blacklist (also CALLER_NAME_BLACKLIST_FILE). Not stored in the repo. */
   callerNameBlacklist: string[];
-  frameworks?: { numberBindingsRaw?: string };
+  frameworks?: { numberBindingsRaw?: string; pipecatAgent?: { url: string; token: string; model: string } };
   gpu?: { id?: "gaming-001" | "alienware"; framework?: "mastra" | "pipecat"; keepWarmMs: number; pipecatSharedCore?: boolean };
   templates: { dirs: string[]; numberBindings: Map<string, string>; defaultId: string };
   /** Global tool allowlist, intersected with each template's tool list. */
@@ -312,7 +312,19 @@ export function loadConfig(env: Env = process.env): Config {
     callerNameBlacklist: loadNameBlacklist(env, env.CALLER_NAME_BLACKLIST_FILE
       ? (path) => readFileSync(path, "utf8")
       : undefined),
-    frameworks: { numberBindingsRaw: env.NUMBER_FRAMEWORKS?.trim() || undefined },
+    frameworks: {
+      numberBindingsRaw: env.NUMBER_FRAMEWORKS?.trim() || undefined,
+      pipecatAgent: env.PIPECAT_AGENT_URL ? (() => {
+        const url = new URL(env.PIPECAT_AGENT_URL);
+        if (url.protocol !== "ws:" || !LOOPBACK.has(url.hostname) || url.username || url.password || url.search || url.hash) {
+          throw new ConfigError("PIPECAT_AGENT_URL must be a loopback WebSocket URL");
+        }
+        const token = secretFromEnv(env, "PIPECAT_AGENT_TOKEN", "PIPECAT_AGENT_TOKEN_FILE");
+        if (!token || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new ConfigError("PIPECAT_AGENT_TOKEN must be a strong base64url credential");
+        if (provider !== "openai-compatible") throw new ConfigError("Paired Pipecat requires an OpenAI-compatible model");
+        return { url: url.toString(), token, model: req(env, "LLM_MODEL") };
+      })() : undefined,
+    },
     gpu: {
       id: env.GPU_ID === "alienware" || env.GPU_ID === "gaming-001" ? env.GPU_ID : undefined,
       framework: env.GPU_FRAMEWORK === "pipecat" || env.GPU_FRAMEWORK === "mastra" ? env.GPU_FRAMEWORK : undefined,
