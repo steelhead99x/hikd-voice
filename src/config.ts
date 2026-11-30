@@ -64,6 +64,8 @@ export interface Config {
   moqMirror?: { url: string; token?: string; prefix: string };
   /** When set, POST /moq/offer is enabled and must send this as x-moq-offer-secret. */
   moqOfferSecret?: string;
+  /** Outbound moq.pro / moq-relay URL. The process dials out; no inbound tunnel is required. */
+  moqRelay?: { url: string; jwt?: string };
   templates: { dirs: string[]; numberBindings: Map<string, string>; defaultId: string };
   /** Global tool allowlist, intersected with each template's tool list. */
   allowedTools: Set<string>;
@@ -221,6 +223,10 @@ export function loadConfig(env: Env = process.env): Config {
         }
       : undefined,
     moqOfferSecret: env.MOQ_OFFER_SECRET?.trim() || undefined,
+    moqRelay: {
+      url: (env.MOQ_RELAY_URL?.trim() || "https://cdn.moq.pro/anon"),
+      jwt: env.MOQ_RELAY_JWT?.trim() || undefined,
+    },
     templates: {
       dirs: (env.TEMPLATE_DIRS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
       numberBindings: parseNumberBindings(env.NUMBER_TEMPLATES),

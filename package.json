@@ -47,13 +47,16 @@
     "eval": "node --import tsx scripts/eval.ts",
     "prepublishOnly": "npm run build",
     "prepare": "tsc -p tsconfig.build.json",
-    "bench:matrix": "node --import tsx scripts/bench-matrix.ts"
+    "bench:matrix": "node --import tsx scripts/bench-matrix.ts",
+    "bench:moq-relay": "node --import tsx scripts/bench-moq-relay.ts",
+    "bench:admission": "node --import tsx scripts/bench-admission.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.96",
     "@mastra/core": "1.86.0",
     "@mastra/libsql": "1.32.0",
     "@mastra/memory": "1.41.3",
+    "@moq/net": "^0.4.8",
     "ws": "^8.18.3",
     "zod": "^4.1.12"
   },

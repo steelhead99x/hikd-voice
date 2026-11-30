@@ -1,0 +1,399 @@
+/**
+ * Outbound-only client for a public moq-relay (moq.pro or a self-hosted relay).
+ *
+ * The process that runs this client opens an outbound WebSocket (or WebTransport,
+ * when the runtime has it) to the relay. The home GPU does not need an inbound
+ * port, a Cloudflare Tunnel, or any Cloudflare Worker in the media path.
+ *
+ * Cloudflare is DNS / routing only. Do not point this client at a Cloudflare MoQ
+ * API or a cfargotunnel.com hostname.
+ *
+ * Frame format on the "media" track is hikd-voice's own envelope (not Pipecat hang).
+ * A future hang adapter can sit beside this without changing admission.
+ */
+import { randomUUID } from "node:crypto";
+import * as Moq from "@moq/net";
+import type { IncomingCall, MediaFrame, TransportSession } from "./types.ts";
+
+export const DEFAULT_MOQ_RELAY_URL = "https://cdn.moq.pro/anon";
+export const MEDIA_TRACK = "media";
+const ENVELOPE_MAGIC = Buffer.from("HKV1");
+
+export type MoqEnvelope =
+  | { type: "audio"; sampleRate: number; timestampMs: number; pcm16: Int16Array }
+  | { type: "end"; reason?: string }
+  | { type: "ping"; t0: number }
+  | { type: "pong"; t0: number };
+
+export interface MoqRelayConnectOptions {
+  url?: URL | string;
+  jwt?: string;
+  signal?: AbortSignal;
+  /** WebSocket fallback delay. Node has no WebTransport; default 0 so we do not wait 500 ms. */
+  websocketDelayMs?: number;
+}
+
+export interface MoqRelayConnection {
+  url: URL;
+  version: string;
+  transport: string;
+  close: () => void;
+  closed: Promise<Error | null>;
+  established: Awaited<ReturnType<typeof Moq.Connection.connect>>;
+  publishOrigin: Moq.Origin.Producer;
+  consumeOrigin: Moq.Origin.Producer;
+}
+
+export function relayUrlFromEnv(env: NodeJS.ProcessEnv = process.env): URL {
+  const raw = env.MOQ_RELAY_URL?.trim() || DEFAULT_MOQ_RELAY_URL;
+  return applyJwt(new URL(raw), env.MOQ_RELAY_JWT?.trim());
+}
+
+export function applyJwt(url: URL, jwt?: string): URL {
+  const next = new URL(url.href);
+  if (jwt && !next.searchParams.get("jwt")) next.searchParams.set("jwt", jwt);
+  return next;
+}
+
+export function sessionBroadcastPath(sessionId: string, direction: "request" | "response"): Moq.Path.Valid {
+  if (!sessionId.trim()) throw new Error("sessionId is required");
+  return Moq.Path.from("hikd-voice", "session", sessionId.trim(), direction);
+}
+
+export function probeBroadcastPath(probeId: string, direction: "down" | "up"): Moq.Path.Valid {
+  return Moq.Path.from("hikd-voice", "probe", probeId, direction);
+}
+
+export function encodeEnvelope(message: MoqEnvelope): Uint8Array {
+  let header: Record<string, unknown>;
+  let pcm: Buffer = Buffer.alloc(0);
+  if (message.type === "audio") {
+    header = { type: "audio", sampleRate: message.sampleRate, timestampMs: message.timestampMs };
+    pcm = Buffer.from(message.pcm16.buffer, message.pcm16.byteOffset, message.pcm16.byteLength);
+  } else if (message.type === "end") {
+    header = { type: "end", reason: message.reason };
+  } else if (message.type === "ping") {
+    header = { type: "ping", t0: message.t0 };
+  } else {
+    header = { type: "pong", t0: message.t0 };
+  }
+  const headerBytes = Buffer.from(JSON.stringify(header), "utf8");
+  const out = Buffer.alloc(4 + 2 + headerBytes.length + pcm.length);
+  ENVELOPE_MAGIC.copy(out, 0);
+  out.writeUInt16LE(headerBytes.length, 4);
+  headerBytes.copy(out, 6);
+  pcm.copy(out, 6 + headerBytes.length);
+  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+}
+
+export function decodeEnvelope(payload: Uint8Array): MoqEnvelope {
+  const buf = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+  if (buf.length < 6 || buf.subarray(0, 4).compare(ENVELOPE_MAGIC) !== 0) {
+    throw new Error("invalid hikd-voice MoQ envelope");
+  }
+  const headerLen = buf.readUInt16LE(4);
+  const headerStart = 6;
+  const headerEnd = headerStart + headerLen;
+  if (headerEnd > buf.length) throw new Error("truncated hikd-voice MoQ envelope header");
+  const header = JSON.parse(buf.subarray(headerStart, headerEnd).toString("utf8")) as Record<string, unknown>;
+  const rest = buf.subarray(headerEnd);
+  if (header.type === "audio") {
+    if (!Number.isFinite(header.sampleRate) || !Number.isFinite(header.timestampMs)) {
+      throw new Error("audio envelope missing sampleRate or timestampMs");
+    }
+    const aligned = new ArrayBuffer(rest.byteLength);
+    new Uint8Array(aligned).set(rest);
+    const pcm16 = new Int16Array(aligned, 0, Math.floor(rest.byteLength / 2));
+    return { type: "audio", sampleRate: Number(header.sampleRate), timestampMs: Number(header.timestampMs), pcm16 };
+  }
+  if (header.type === "end") {
+    return { type: "end", reason: typeof header.reason === "string" ? header.reason : undefined };
+  }
+  if (header.type === "ping" && typeof header.t0 === "number") return { type: "ping", t0: header.t0 };
+  if (header.type === "pong" && typeof header.t0 === "number") return { type: "pong", t0: header.t0 };
+  throw new Error(`unsupported hikd-voice MoQ envelope type: ${String(header.type)}`);
+}
+
+export async function connectMoqRelay(opts: MoqRelayConnectOptions = {}): Promise<MoqRelayConnection> {
+  const url = applyJwt(new URL(String(opts.url ?? DEFAULT_MOQ_RELAY_URL)), opts.jwt);
+  const publishOrigin = new Moq.Origin.Producer();
+  const consumeOrigin = new Moq.Origin.Producer();
+  const delay = Moq.Time.Milli(opts.websocketDelayMs ?? 0);
+  const established = await Moq.Connection.connect({
+    url,
+    publish: publishOrigin.consume(),
+    consume: consumeOrigin,
+    signal: opts.signal,
+    websocket: { enabled: true, delay },
+  });
+  return {
+    url: established.url,
+    version: established.version,
+    transport: established.transport,
+    established,
+    publishOrigin,
+    consumeOrigin,
+    close: () => {
+      established.close();
+      publishOrigin.close();
+      consumeOrigin.close();
+    },
+    closed: established.closed,
+  };
+}
+
+export interface HostedMoqSessionOptions extends MoqRelayConnectOptions {
+  call: IncomingCall;
+  /** "assistant" publishes response audio and subscribes to request audio. "caller" is the inverse (edge / test). */
+  role?: "assistant" | "caller";
+}
+
+export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): Promise<TransportSession & { close: () => void; relay: MoqRelayConnection }> {
+  const role = opts.role ?? "assistant";
+  const relay = await connectMoqRelay(opts);
+  const requestPath = sessionBroadcastPath(opts.call.callId, "request");
+  const responsePath = sessionBroadcastPath(opts.call.callId, "response");
+  const publishPath = role === "assistant" ? responsePath : requestPath;
+  const subscribePath = role === "assistant" ? requestPath : responsePath;
+
+  const broadcast = relay.publishOrigin.createBroadcast(publishPath);
+  const track = broadcast.createTrack(MEDIA_TRACK, { timescale: Moq.Time.Timescale.MILLI });
+  broadcast.announce();
+
+  const remote = relay.consumeOrigin.request(subscribePath, { announced: true });
+  const session = attachSession(opts.call, track, remote, () => {
+    track.close();
+    broadcast.close();
+    relay.close();
+  });
+  return Object.assign(session, { close: sessionCloser(track, broadcast, relay), relay });
+}
+
+function sessionCloser(track: Moq.Track.Producer, broadcast: Moq.Broadcast.Producer, relay: MoqRelayConnection) {
+  return () => {
+    try {
+      track.close();
+    } catch {
+      /* already closed */
+    }
+    try {
+      broadcast.close();
+    } catch {
+      /* already closed */
+    }
+    relay.close();
+  };
+}
+
+function attachSession(
+  meta: IncomingCall,
+  publishTrack: Moq.Track.Producer,
+  remote: { active: Moq.Signals.Getter<Moq.Broadcast.Consumer | undefined> },
+  onClose: () => void,
+): TransportSession & { close: () => void } {
+  let audioHandler: ((frame: MediaFrame) => void) | undefined;
+  let endedHandler: ((reason: string) => void) | undefined;
+  let closed = false;
+
+  void (async () => {
+    try {
+      const active = await waitForActive(remote, 15_000);
+      const sub = active.track(MEDIA_TRACK).subscribe({ priority: 0 });
+      for (;;) {
+        const group = await sub.recvGroup();
+        if (!group) break;
+        for (;;) {
+          const frame = await group.readFrame();
+          if (!frame) break;
+          const msg = decodeEnvelope(frame.payload);
+          if (msg.type === "audio") audioHandler?.({ pcm16: msg.pcm16, sampleRate: msg.sampleRate, timestampMs: msg.timestampMs });
+          else if (msg.type === "end") endedHandler?.(msg.reason ?? "remote_end");
+        }
+      }
+    } catch (err) {
+      if (!closed) endedHandler?.(err instanceof Error ? err.message : String(err));
+    }
+  })();
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    onClose();
+  };
+
+  return {
+    meta,
+    sendAudio: async (frame) => {
+      const group = publishTrack.appendGroup();
+      group.writeFrame({
+        payload: encodeEnvelope({
+          type: "audio",
+          sampleRate: frame.sampleRate,
+          timestampMs: frame.timestampMs ?? Date.now(),
+          pcm16: frame.pcm16,
+        }),
+        timestamp: Moq.Time.Timestamp.now(),
+      });
+      group.close();
+    },
+    sendHangup: async (reason) => {
+      const group = publishTrack.appendGroup();
+      group.writeFrame({
+        payload: encodeEnvelope({ type: "end", reason }),
+        timestamp: Moq.Time.Timestamp.now(),
+      });
+      group.close();
+      close();
+    },
+    onAudio: (cb) => {
+      audioHandler = cb;
+    },
+    onEnded: (cb) => {
+      endedHandler = cb;
+    },
+    close,
+  };
+}
+
+export interface RelayRoundTripResult {
+  ok: true;
+  url: string;
+  version: string;
+  transport: string;
+  connectPublisherMs: number;
+  connectSubscriberMs: number;
+  announceToFirstByteMs: number;
+  oneWayMs: number;
+  rttMs: number;
+  label: "measured";
+}
+
+export interface RelayRoundTripFailure {
+  ok: false;
+  url: string;
+  error: string;
+  label: "measured";
+}
+
+/** Two outbound sessions through the same relay, synthetic payload only. Same-process clocks. */
+export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { timeoutMs?: number } = {}): Promise<RelayRoundTripResult | RelayRoundTripFailure> {
+  const timeoutMs = opts.timeoutMs ?? 20_000;
+  const probeId = randomUUID();
+  const downPath = probeBroadcastPath(probeId, "down");
+  const upPath = probeBroadcastPath(probeId, "up");
+  const url = applyJwt(new URL(String(opts.url ?? DEFAULT_MOQ_RELAY_URL)), opts.jwt);
+  let publisher: MoqRelayConnection | undefined;
+  let subscriber: MoqRelayConnection | undefined;
+  try {
+    const tSub = performance.now();
+    subscriber = await connectMoqRelay({ ...opts, url, signal: opts.signal ?? AbortSignal.timeout(timeoutMs) });
+    const connectSubscriberMs = performance.now() - tSub;
+
+    const down = subscriber.consumeOrigin.request(downPath, { announced: true });
+
+    const tPub = performance.now();
+    publisher = await connectMoqRelay({ ...opts, url, signal: opts.signal ?? AbortSignal.timeout(timeoutMs) });
+    const connectPublisherMs = performance.now() - tPub;
+
+    const upBroadcast = subscriber.publishOrigin.createBroadcast(upPath);
+    const upTrack = upBroadcast.createTrack(MEDIA_TRACK, { timescale: Moq.Time.Timescale.MILLI });
+    upBroadcast.announce();
+
+    const downBroadcast = publisher.publishOrigin.createBroadcast(downPath);
+    const downTrack = downBroadcast.createTrack(MEDIA_TRACK, { timescale: Moq.Time.Timescale.MILLI });
+    downBroadcast.announce();
+
+    const upRemote = publisher.consumeOrigin.request(upPath, { announced: true });
+
+    const downActive = await waitForActive(down, timeoutMs);
+    const upActive = await waitForActive(upRemote, timeoutMs);
+    const downSub = downActive.track(MEDIA_TRACK).subscribe({ priority: 0 });
+    const upSub = upActive.track(MEDIA_TRACK).subscribe({ priority: 0 });
+
+    const t0 = performance.now();
+    const pingGroup = downTrack.appendGroup();
+    pingGroup.writeFrame({
+      payload: encodeEnvelope({ type: "ping", t0 }),
+      timestamp: Moq.Time.Timestamp.now(),
+    });
+    pingGroup.close();
+
+    const first = await readFirstEnvelope(downSub, timeoutMs);
+    const announceToFirstByteMs = performance.now() - t0;
+    if (first.type !== "ping" || first.t0 !== t0) throw new Error("unexpected first frame from relay");
+    const oneWayMs = announceToFirstByteMs;
+
+    const pongGroup = upTrack.appendGroup();
+    pongGroup.writeFrame({
+      payload: encodeEnvelope({ type: "pong", t0 }),
+      timestamp: Moq.Time.Timestamp.now(),
+    });
+    pongGroup.close();
+    const pong = await readFirstEnvelope(upSub, timeoutMs);
+    const rttMs = performance.now() - t0;
+    if (pong.type !== "pong" || pong.t0 !== t0) throw new Error("unexpected echo frame from relay");
+
+    downTrack.close();
+    upTrack.close();
+    downBroadcast.close();
+    upBroadcast.close();
+
+    return {
+      ok: true,
+      url: url.origin + url.pathname,
+      version: publisher.version,
+      transport: publisher.transport,
+      connectPublisherMs,
+      connectSubscriberMs,
+      announceToFirstByteMs,
+      oneWayMs,
+      rttMs,
+      label: "measured",
+    };
+  } catch (err) {
+    return { ok: false, url: url.origin + url.pathname, error: err instanceof Error ? err.message : String(err), label: "measured" };
+  } finally {
+    publisher?.close();
+    subscriber?.close();
+  }
+}
+
+async function waitForActive(
+  request: { active: Moq.Signals.Getter<Moq.Broadcast.Consumer | undefined> },
+  timeoutMs: number,
+): Promise<Moq.Broadcast.Consumer> {
+  const deadline = Date.now() + timeoutMs;
+  let active = request.active.peek();
+  while (!active) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("timed out waiting for MoQ broadcast announcement");
+    await Promise.race([
+      request.active.changed(),
+      sleep(remaining).then(() => {
+        throw new Error("timed out waiting for MoQ broadcast announcement");
+      }),
+    ]);
+    active = request.active.peek();
+  }
+  return active;
+}
+
+async function readFirstEnvelope(track: Moq.Track.Subscriber, timeoutMs: number): Promise<MoqEnvelope> {
+  const work = (async () => {
+    const group = await track.recvGroup();
+    if (!group) throw new Error("relay subscription ended before the first frame");
+    const frame = await group.readFrame();
+    if (!frame) throw new Error("empty first group from relay");
+    return decodeEnvelope(frame.payload);
+  })();
+  return Promise.race([
+    work,
+    sleep(timeoutMs).then(() => {
+      throw new Error("timed out waiting for first MoQ frame");
+    }),
+  ]);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

@@ -15,7 +15,7 @@ Pilot **Night Operator** and **Job Assistant** together. Night Operator tests wh
 
 Every line runs the same assistant core (`src/assistant/core.ts`): the KD's Assistant booking flow, confirmation rules, and recruiter guardrails. `templates/<id>/` holds only the persona (Ranch Desk, Job Assistant, Meeting Watch, Night Operator). `overlays/hikd` sets the spoken name to KD for production.
 
-Admission is transport-agnostic (`src/transport/`). The Telnyx adapter maps Call Control events onto that path (already served at `POST /telnyx/webhook`). The moq.pro adapter uses the same number-to-persona map and a loopback media pair for tests. Hosted moq.pro / Pipecat track I/O is still stubbed; `MOQ_MIRROR_URL` remains rejected at startup because the encrypted mirror adapter is not wired.
+Admission is transport-agnostic (`src/transport/`). The Telnyx adapter maps Call Control events onto that path (already served at `POST /telnyx/webhook`). The moq.pro adapter uses the same number-to-persona map, a loopback media pair for tests, and an outbound-only `@moq/net` client (`src/transport/moq-relay.ts`) that publishes and subscribes on a public moq-relay such as `https://cdn.moq.pro/anon`. The home GPU dials out; no inbound port or Cloudflare Tunnel is required for that media path. A thin public VPS should sit in front of Telnyx so the tower is never exposed. Cloudflare stays DNS/routing only. `MOQ_MIRROR_URL` remains rejected at startup because the encrypted mirror adapter is not wired. See [architecture.md](architecture.md) and [runbook-moq-outbound.md](runbook-moq-outbound.md).
 
 ## Runtime ownership
 
