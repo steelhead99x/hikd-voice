@@ -1,6 +1,6 @@
 /**
- * Thin Telnyx ↔ moq.pro edge for a plain VPS (Node, Docker or systemd).
- * No Cloudflare compute. The home GPU is never inbound; this process has the
+ * Thin Telnyx ↔ moq.pro edge (Node, Docker, systemd, or a Cloudflare Container).
+ * Not a Cloudflare Worker rewrite. The home GPU is never inbound; this process has the
  * public webhook/media sockets and publishes/subscribes ciphertext on cdn.moq.pro.
  *
  * Do not point production Telnyx routing or DNS at this service until Kyle approves
@@ -299,6 +299,59 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
     }
   }
 
+    async function handleSimCall(body: { from?: string; to?: string; framework?: AssistantFramework }): Promise<{ status: number; body: string }> {
+      if (process.env.ALLOW_SIMULATED_CALLS !== "true") return { status: 404, body: "not found" };
+      const expected = process.env.SIM_CALL_TOKEN?.trim();
+      if (!expected || expected.length < 32) return { status: 503, body: "sim_disabled" };
+      const to = body.to ?? "+16285611999";
+      const from = body.from ?? "+12125550100";
+      const incoming = { transport: "moq" as const, callId: `sim-${crypto.randomUUID()}`, from, to };
+      const decision = admitCall(policy(), incoming);
+      if (!decision.ok) return { status: 409, body: decision.reason };
+      const framework = body.framework ?? frameworkForNumber(to, frameworks);
+      if (!framework) return { status: 409, body: "unassigned" };
+      const chosen = pickGpu(framework, snapshots, (opts.now ?? Date.now)());
+      if (!chosen.gpuId) return { status: 503, body: "no_warm_gpu" };
+      if (!rind || !root) return { status: 503, body: "e2ee_required" };
+      const callId = incoming.callId;
+      const token = await mintStreamToken(cfg.security.streamTokenSecret, callId, cfg.security.streamTokenTtlSec);
+      const mediaUrl = new URL(cfg.publicMediaUrl);
+      mediaUrl.searchParams.set("call", callId);
+      mediaUrl.searchParams.set("token", token);
+      const call: Pending = {
+        callId,
+        from,
+        to,
+        framework,
+        gpuId: chosen.gpuId,
+        templateId: decision.templateId,
+        mediaUrl: mediaUrl.toString(),
+        expires: setTimeout(() => {
+          const c = pending.get(callId);
+          if (c) drop(c);
+        }, (cfg.security.streamTokenTtlSec + cfg.security.maxCallSeconds + 5) * 1000).unref(),
+      };
+      pending.set(callId, call);
+      try {
+        const pub = await offerPub(chosen.gpuId, framework);
+        pub.write(encodeOffer(rind, root, { callId, from, to, templateId: decision.templateId, framework, gpuId: chosen.gpuId }));
+        const moq = createHostedMoqTransport({
+          ...relayOpts,
+          call: { transport: "moq", callId, from, to },
+          role: "caller",
+          ciphers: callTrackCiphers(rind, root, callId),
+        });
+        call.moq = moq;
+        await moq;
+        log("info", "simulated call admitted", { framework, gpu: chosen.gpuId });
+        return { status: 200, body: JSON.stringify({ ok: true, callId, framework, gpu: chosen.gpuId, mediaUrl: mediaUrl.toString() }) };
+      } catch (err) {
+        drop(call);
+        log("error", "simulated offer failed", { err: String((err as Error)?.message ?? err) });
+        return { status: 502, body: "offer_failed" };
+      }
+    }
+
   return {
     noteHealth(health) {
       snapshots.set(`${health.gpuId}/${health.framework}`, health);
@@ -313,6 +366,48 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
         if (req.method === "GET" && path === "/healthz") {
           res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
           res.end("ok");
+          return;
+        }
+        if (req.method === "GET" && path === "/readyz") {
+          const mastra = pickGpu("mastra", snapshots, Date.now());
+          const pipecat = pickGpu("pipecat", snapshots, Date.now());
+          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+          res.end(JSON.stringify({
+            ok: Boolean(mastra.gpuId && pipecat.gpuId),
+            mastra: mastra.gpuId ?? null,
+            pipecat: pipecat.gpuId ?? null,
+          }));
+          return;
+        }
+        if (req.method === "POST" && path === "/sim/call") {
+          if (process.env.ALLOW_SIMULATED_CALLS !== "true") {
+            res.writeHead(404);
+            res.end("not found");
+            return;
+          }
+          const expected = process.env.SIM_CALL_TOKEN?.trim();
+          const got = header(req.headers, "authorization")?.replace(/^Bearer\s+/i, "") ?? header(req.headers, "x-sim-token") ?? "";
+          if (!expected || expected.length < 32 || got !== expected) {
+            res.writeHead(401);
+            res.end("unauthorized");
+            return;
+          }
+          const chunks: Buffer[] = [];
+          let n = 0;
+          for await (const c of req as AsyncIterable<Buffer>) {
+            n += c.length;
+            if (n > MAX_BODY) {
+              res.writeHead(413);
+              res.end("too large");
+              return;
+            }
+            chunks.push(c);
+          }
+          let body: { from?: string; to?: string; framework?: AssistantFramework } = {};
+          try { if (chunks.length) body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* empty */ }
+          const r = await handleSimCall(body);
+          res.writeHead(r.status, { "content-type": r.status === 200 ? "application/json; charset=utf-8" : "text/plain; charset=utf-8", "cache-control": "no-store" });
+          res.end(r.body);
           return;
         }
         if (req.method === "POST" && path === "/telnyx/webhook") {

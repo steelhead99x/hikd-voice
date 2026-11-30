@@ -42,7 +42,7 @@ For production, prefer a dedicated prefix under a moq.pro account rather than a 
 
 ## Recommended layout
 
-1. **Thin public edge** (small VPS with a public IP, not a Cloudflare Worker and not cloudflared):
+1. **Thin public edge** (Cloudflare Container at `vps.hikd.ai`, or a small VPS with a public IP; not a Worker rewrite and not cloudflared into the GPU):
    - Receives Telnyx Call Control webhooks and media.
    - Publishes caller audio to `hikd-voice/session/<callId>/request`.
    - Subscribes to `hikd-voice/session/<callId>/response` and streams TTS back to Telnyx.

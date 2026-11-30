@@ -7,7 +7,7 @@ Preferred design: the assistant runs **with no inbound or tunnel access to the h
 | Component | Where it runs | Role |
 |---|---|---|
 | PSTN / four production lines | Telnyx | +1 628 Ranch Desk, +1 213 Job Assistant, +1 661 Meeting Watch, +1 747 Night Operator. hikd Local Voice Call Control app `3104307874113783214` (today pointed at `https://voice.hikd.ai/telnyx/webhook`). |
-| Thin public edge (recommended) | Small VPS with a public IP | Telnyx webhooks + media ↔ publish/subscribe on moq.pro. **Not** a Cloudflare Worker, **not** cloudflared. |
+| Thin public edge (recommended) | Cloudflare Container at `vps.hikd.ai` (or a plain VPS) | Telnyx webhooks + media ↔ publish/subscribe on moq.pro. Implemented as the existing Node `cli-edge` in a Container, **not** a Worker rewrite of the media path, **not** cloudflared into the GPU. Do not change `voice.hikd.ai` or Telnyx routing until cutover is approved. |
 | moq.pro relay | `cdn.moq.pro` (anon path `/anon`, optional `?jwt=`) | Public MoQ CDN. Inbound to the CDN is free; outbound egress is $0.04/GB. This is not SIP/PSTN ingest. |
 | hikd-voice | Home GPU (Alienware / gaming-001) or a cloud GPU | Shared assistant core + per-line persona. Local Parakeet, LLM, Kokoro. **Outbound-only** MoQ to `cdn.moq.pro`. |
 | Booking / SMS / UC | `uc.hikd.ai` | Calendar slots/book (`/webhooks/telnyx/assistant/{slots,book}`) and SMS/UC inbox. **Today this hostname is the `hikd-uc` Cloudflare Worker.** It is not on the live audio path, but booking from a call still uses it. |
@@ -23,7 +23,7 @@ Preferred design: the assistant runs **with no inbound or tunnel access to the h
 ```
 PSTN caller
   → Telnyx Call Control / media
-    → thin public edge (VPS)
+    → thin public edge (vps.hikd.ai Container, or a plain VPS)
       → publish hikd-voice/session/<callId>/request   ─┐
       ← subscribe hikd-voice/session/<callId>/response ←┤  cdn.moq.pro
                                                        │

@@ -1,5 +1,5 @@
 [Unit]
-Description=hikd-voice Telnyx to moq.pro edge (plain VPS, no Cloudflare compute)
+Description=hikd-voice Telnyx to moq.pro edge (plain VPS or Cloudflare Container, not a Worker rewrite)
 After=network-online.target
 Wants=network-online.target
 
