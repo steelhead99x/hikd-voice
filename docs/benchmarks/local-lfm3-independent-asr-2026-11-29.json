@@ -1,0 +1,68 @@
+[
+  {
+    "prompt": "Say hello in one sentence.",
+    "inputRate": 8000,
+    "acceptedInputRate": 8000,
+    "firstAudioMs": 345,
+    "responseMs": 3001,
+    "audioMs": 5920,
+    "status": "completed",
+    "transcript": "The user's query is unclear and incomplete. Please provide more details to assist you effectively.",
+    "asrText": "The user's query is unclear and incomplete. Please provide more details to assist you effectively."
+  },
+  {
+    "prompt": "What is two plus three? Answer in one sentence.",
+    "inputRate": 8000,
+    "acceptedInputRate": 8000,
+    "firstAudioMs": 345,
+    "responseMs": 1973,
+    "audioMs": 2880,
+    "status": "completed",
+    "transcript": "The speaker says, \"I'm going to go to the store.\"",
+    "asrText": "The speaker says, I'm going to go to the store."
+  },
+  {
+    "prompt": "Say the words pine lake.",
+    "inputRate": 8000,
+    "acceptedInputRate": 8000,
+    "firstAudioMs": 476,
+    "responseMs": 1633,
+    "audioMs": 2960,
+    "status": "completed",
+    "transcript": "The user said \"Okay.\"",
+    "asrText": "The user said, Okay."
+  },
+  {
+    "prompt": "Say hello in one sentence.",
+    "inputRate": 16000,
+    "acceptedInputRate": 16000,
+    "firstAudioMs": 444,
+    "responseMs": 2120,
+    "audioMs": 4240,
+    "status": "completed",
+    "transcript": "Hey, hello in one sentence.",
+    "asrText": "Hey Hello, in one sentence"
+  },
+  {
+    "prompt": "What is two plus three? Answer in one sentence.",
+    "inputRate": 16000,
+    "acceptedInputRate": 16000,
+    "firstAudioMs": 347,
+    "responseMs": 1252,
+    "audioMs": 2160,
+    "status": "completed",
+    "transcript": "What is 2 plus 3?",
+    "asrText": "What is two plus three?"
+  },
+  {
+    "prompt": "Say the words pine lake.",
+    "inputRate": 16000,
+    "acceptedInputRate": 16000,
+    "firstAudioMs": 398,
+    "responseMs": 1921,
+    "audioMs": 3600,
+    "status": "completed",
+    "transcript": "The speaker says, \"Hey, what's up?\"",
+    "asrText": "The speaker says, hey, what's up?"
+  }
+]

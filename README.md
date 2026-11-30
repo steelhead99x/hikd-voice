@@ -375,9 +375,9 @@ respond after the final input chunk. This path excludes the carrier and its VAD.
 | 16 kHz | 444, 347, 398 ms | 398 ms |
 
 The associated model text misheard the 8 kHz prompts. At 16 kHz it echoed two
-prompts and misheard the third. These were transport and latency probes. Spoken
-content was not independently transcribed, and interruption, tools, and privacy
-were not tested on this audio path.
+prompts and misheard the third. Independent Parakeet transcription confirmed the spoken replies. Zero of six
+cleanly fulfilled their prompt. Interruption, tools, and privacy remain untested
+on this path. [Six audio results](docs/benchmarks/local-lfm3-independent-asr-2026-11-29.json).
 
 - **Audio-native** · LFM3-Audio supports turn-based speech and a realtime local API.
   NVIDIA PersonaPlex is a separate full-duplex candidate for testing interruptions.

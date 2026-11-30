@@ -22,7 +22,7 @@ Pilot **Night Operator** and **Job Assistant** together. Night Operator tests wh
 
 For a repeatable **text and tool baseline**, use Mastra with GPT-OSS 20B, low reasoning, 1,536 output tokens and full memory. It passed 15/15 original and 15/15 paraphrased cases after service-side changes. For a repeatable **spoken baseline**, use the tested Nemotron, Parakeet and Kokoro cascade. Each persona returned independently transcribed audio in one signed emulator call. First audio took 1.72–2.44 seconds from estimated end of speech. The runs used different model stacks. A full call with GPT-OSS and repeated calls under load are separate measurements.
 
-The local LFM3-Audio probe produced non-silent speech quickly, but the accompanying text misheard or echoed the prompts. Keep audio-native models in the speech evaluation until they demonstrate intelligibility, interruption and the same controlled tool writes. Compare llama.cpp and vLLM with the same model, workload, hardware, quantization where supported, and warm-up policy. Record unsupported or failed combinations separately.
+The local LFM3-Audio probe produced non-silent speech quickly, and an independent Parakeet transcription confirmed that zero of six replies cleanly fulfilled the prompt. Keep audio-native models in the speech evaluation until they demonstrate intelligibility, interruption and the same controlled tool writes. Compare llama.cpp and vLLM with the same model, workload, hardware, quantization where supported, and warm-up policy. Record unsupported or failed combinations separately.
 
 ### Local follow-up measurements
 
