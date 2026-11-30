@@ -14,3 +14,13 @@ Deploy from this directory (or `/home/box/wr3/hikd-voice-edge`):
 Secrets are set with `wrangler secret put` (stdin, never printed):
 `MOQ_RELAY_JWT`, `E2EE_ROOT_SECRET`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`,
 `STREAM_TOKEN_SECRET`, `MEMORY_HASH_SECRET`, `SIM_CALL_TOKEN`.
+
+The live Durable Object name is `vps-20261130-telnyx` (not `vps`). The retired
+`vps` instance must not be started: it previously competed on the MoQ offer
+tracks, and its object record cannot be deleted via the Cloudflare API.
+
+`wrangler secret put` deploys a new Worker version but does not restart a
+running container. The stub fingerprints the container env and recycles the
+container on the next request when that fingerprint changes, so secret and
+env updates take effect without renaming the Durable Object.
+

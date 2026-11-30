@@ -42,6 +42,24 @@ function containerEnv(env: Env): Record<string, string> {
 }
 
 const INACTIVITY_MS = 6 * 60 * 60 * 1000; // API max is 6 hours
+const ENV_GEN_KEY = "container_env_generation";
+/**
+ * Live Durable Object name. Keep this off the retired name "vps": that instance
+ * was SIGKILL'd after a stale offer-publisher conflict, but the object record
+ * cannot be deleted via the API (405) and must never be start()ed again.
+ */
+const LIVE_DO_NAME = "vps-20261130-telnyx";
+
+/** SHA-256 hex of the container env map. Never log this value. */
+async function envFingerprint(env: Env): Promise<string> {
+  const payload = containerEnv(env);
+  const canonical = Object.keys(payload)
+    .sort()
+    .map((k) => `${k}=${payload[k] ?? ""}`)
+    .join("\n");
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 export class HikdVoiceEdge extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -51,6 +69,19 @@ export class HikdVoiceEdge extends DurableObject<Env> {
   private async startAndWait(): Promise<NonNullable<DurableObject["ctx"]["container"]>> {
     const container = this.ctx.container;
     if (!container) throw new Error("container binding missing");
+    const gen = await envFingerprint(this.env);
+    const prev = await this.ctx.storage.get<string>(ENV_GEN_KEY);
+    if (container.running && prev !== gen) {
+      const c = container as typeof container & { destroy?: () => Promise<void> };
+      try {
+        if (typeof c.destroy === "function") await c.destroy();
+        else await container.setInactivityTimeout(1000);
+      } catch {
+        /* still wait for running to clear */
+      }
+      for (let i = 0; i < 40 && container.running; i++) await scheduler.wait(250);
+      if (container.running) throw new Error("container did not recycle after env change");
+    }
     if (!container.running) {
       container.start({
         image: container.images.base,
@@ -58,6 +89,7 @@ export class HikdVoiceEdge extends DurableObject<Env> {
         instance: "basic",
         env: containerEnv(this.env),
       });
+      await this.ctx.storage.put(ENV_GEN_KEY, gen);
     }
     try {
       await container.setInactivityTimeout(INACTIVITY_MS);
@@ -93,7 +125,7 @@ export class HikdVoiceEdge extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const id = env.HIKD_VOICE_EDGE.idFromName("vps");
+    const id = env.HIKD_VOICE_EDGE.idFromName(LIVE_DO_NAME);
     return env.HIKD_VOICE_EDGE.get(id).fetch(request);
   },
 };

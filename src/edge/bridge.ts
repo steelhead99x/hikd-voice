@@ -71,6 +71,15 @@ interface Pending {
   moq?: Promise<import("../transport/types.ts").TransportSession & { close: () => void }>;
 }
 
+/** Publish a queued MoQ offer once. Used when the media socket is attached, and again on Telnyx `start` if it was not yet flushed. */
+export function flushPendingOffer(call: { offer?: () => void }): boolean {
+  const offer = call.offer;
+  if (!offer) return false;
+  call.offer = undefined;
+  offer();
+  return true;
+}
+
 export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx?: TelnyxClient; now?: () => number } = {}): Promise<EdgeBridge> {
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: false });
   const telnyx = opts.telnyx ?? new TelnyxClient(cfg.telnyx.apiKey, cfg.telnyx.apiBase);
@@ -241,15 +250,14 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       role: "caller",
       ciphers: callTrackCiphers(rind, root, call.callId),
     }));
+    const publishOffer = () => {
+      if (flushPendingOffer(call)) log("info", "offer published", { framework: call.framework, gpu: call.gpuId });
+    };
     const bridge = attachTelnyxMoqBridge({
       ws,
       codec,
       moq,
-      onStart: () => {
-        const offer = call.offer;
-        call.offer = undefined;
-        offer?.();
-      },
+      onStart: publishOffer,
       onClose: () => {
         const c = pending.get(call.callId);
         if (c) drop(c);
@@ -257,6 +265,9 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
     });
     ws.off("message", buffer);
     for (const frame of early) ws.emit("message", frame.data, frame.isBinary);
+    // Publish as soon as the media path can take GPU audio. Do not wait for Telnyx `start`,
+    // which can be delayed or missed; `onStart` is only a fallback if this flush already ran.
+    publishOffer();
     call.close = () => {
       bridge.close();
       moq.close();
