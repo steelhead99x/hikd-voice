@@ -1,0 +1,15 @@
+[Unit]
+Description=hikd Voice native Pipecat agent
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/hikd-voice
+EnvironmentFile=%h/.config/hikd-voice/pipecat-agent.env
+ExecStart=%h/.local/share/hikd-voice/.venv/bin/python assistants/pipecat/native_agent.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

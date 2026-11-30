@@ -20,7 +20,7 @@
     "watch_yard",
     "end_call"
   ],
-  "greeting": "This is {ownerShort}'s assistant at the Ranch Desk. How can I help you today? I can set up a meeting, take a message, or help with the yard.",
+  "greeting": "Hi, this is the assistant at the Ranch Desk. May I have your name?",
   "closing": "Thanks for calling. Goodbye.",
   "memory": {
     "lastMessages": 16,

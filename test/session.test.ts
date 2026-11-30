@@ -9,6 +9,7 @@ import { CallSession, isNoise } from "../src/session/call.ts";
 import { TelephonyCodec } from "../src/telnyx/codec.ts";
 import { e2eeProvider, E2eeUnavailableError } from "../src/transport/e2ee.ts";
 import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
+import { messageDeliveryClaim } from "../src/agent/turn.ts";
 import { baseEnv } from "./helpers.ts";
 
 test("sentence chunker cuts early clause, then sentences, keeps abbreviations", () => {
@@ -23,6 +24,12 @@ test("sentence chunker cuts early clause, then sentences, keeps abbreviations", 
 test("noise transcripts are ignored", () => {
   assert.equal(isNoise("Thank you."), true);
   assert.equal(isNoise("I'd like to book a call"), false);
+});
+
+test("delivery uncertainty remains distinct from an unsupported success claim", () => {
+  assert.equal(messageDeliveryClaim("I couldn’t verify whether your message was saved."), false);
+  assert.equal(messageDeliveryClaim("The message was saved."), true);
+  assert.equal(messageDeliveryClaim("I couldn’t verify whether your message was saved. I've sent it anyway."), true);
 });
 
 for (const scenario of [

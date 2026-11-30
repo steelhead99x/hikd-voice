@@ -8,3 +8,5 @@ target/
 *.db
 *.db-*
 /voice-demo.wav
+__pycache__/
+assistants/pipecat/.venv/

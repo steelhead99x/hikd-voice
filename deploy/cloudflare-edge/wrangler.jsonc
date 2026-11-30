@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "hikd-voice-edge",
+  "main": "src/index.ts",
+  "account_id": "d567b5d401e8923a7f6a3ca5bcb4b44a",
+  "compatibility_date": "2026-11-29",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "routes": [
+    { "pattern": "vps.hikd.ai", "custom_domain": true }
+  ],
+  "containers": [
+    {
+      "class_name": "HikdVoiceEdge",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "dockerfile": "./Dockerfile",
+          "build_context": "."
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "HIKD_VOICE_EDGE", "class_name": "HikdVoiceEdge" }
+    ]
+  },
+  "exports": {
+    "HikdVoiceEdge": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

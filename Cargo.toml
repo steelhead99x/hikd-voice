@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hikd-audio"]
+members = ["crates/hikd-audio", "crates/hikd-rind"]
 
 [profile.release]
 opt-level = 3

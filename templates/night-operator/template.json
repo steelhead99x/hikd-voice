@@ -16,7 +16,7 @@
     "take_message",
     "end_call"
   ],
-  "greeting": "This is {ownerShort}'s assistant at the Night Operator. How can I help you today? I can set up a meeting, take a message, or take an urgent note.",
+  "greeting": "Hi, this is the assistant at the Night Operator. May I have your name?",
   "closing": "Thanks for calling. Goodbye.",
   "memory": {
     "lastMessages": 16,

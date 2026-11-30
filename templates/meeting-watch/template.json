@@ -16,7 +16,7 @@
     "take_message",
     "end_call"
   ],
-  "greeting": "This is {ownerShort}'s assistant at Meeting Watch. How can I help you today? I can set up a meeting, take a message, or help with a meeting you are joining.",
+  "greeting": "Hi, this is the assistant at Meeting Watch. May I have your name?",
   "closing": "Thanks for calling. Goodbye.",
   "memory": {
     "lastMessages": 16,

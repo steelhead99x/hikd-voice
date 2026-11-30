@@ -14,6 +14,8 @@ import type { AdmitPolicy } from "../src/transport/admit.ts";
 import {
   decodeEnvelope,
   encodeEnvelope,
+  mediaSubscribeOptions,
+  offerSubscribeOptions,
   probeBroadcastPath,
   relayUrlFromEnv,
   sessionBroadcastPath,
@@ -118,5 +120,13 @@ test("moq relay paths and URL helpers stay under hikd-voice and keep a JWT query
   assert.equal(url.origin, "https://cdn.moq.pro");
   assert.equal(url.pathname, "/anon");
   assert.equal(url.searchParams.get("jwt"), "token-for-tests");
+});
+
+test("media and offer subscriptions retain recent groups instead of latest-only", () => {
+  const media = mediaSubscribeOptions();
+  const offer = offerSubscribeOptions();
+  assert.ok(media.maxAge > 0, "maxAge 0 would drop every audio group but the last");
+  assert.ok(offer.maxAge >= media.maxAge);
+  assert.equal(media.priority, 0);
 });
 

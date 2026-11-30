@@ -7,7 +7,7 @@ Preferred design: the assistant runs **with no inbound or tunnel access to the h
 | Component | Where it runs | Role |
 |---|---|---|
 | PSTN / four production lines | Telnyx | +1 628 Ranch Desk, +1 213 Job Assistant, +1 661 Meeting Watch, +1 747 Night Operator. hikd Local Voice Call Control app `3104307874113783214` (today pointed at `https://voice.hikd.ai/telnyx/webhook`). |
-| Thin public edge (recommended) | Small VPS with a public IP | Telnyx webhooks + media ↔ publish/subscribe on moq.pro. **Not** a Cloudflare Worker, **not** cloudflared. |
+| Thin public edge (recommended) | Cloudflare Container at `vps.hikd.ai` (or a plain VPS) | Telnyx webhooks + media ↔ publish/subscribe on moq.pro. Implemented as the existing Node `cli-edge` in a Container, **not** a Worker rewrite of the media path, **not** cloudflared into the GPU. Do not change `voice.hikd.ai` or Telnyx routing until cutover is approved. |
 | moq.pro relay | `cdn.moq.pro` (anon path `/anon`, optional `?jwt=`) | Public MoQ CDN. Inbound to the CDN is free; outbound egress is $0.04/GB. This is not SIP/PSTN ingest. |
 | hikd-voice | Home GPU (Alienware / gaming-001) or a cloud GPU | Shared assistant core + per-line persona. Local Parakeet, LLM, Kokoro. **Outbound-only** MoQ to `cdn.moq.pro`. |
 | Booking / SMS / UC | `uc.hikd.ai` | Calendar slots/book (`/webhooks/telnyx/assistant/{slots,book}`) and SMS/UC inbox. **Today this hostname is the `hikd-uc` Cloudflare Worker.** It is not on the live audio path, but booking from a call still uses it. |
@@ -23,7 +23,7 @@ Preferred design: the assistant runs **with no inbound or tunnel access to the h
 ```
 PSTN caller
   → Telnyx Call Control / media
-    → thin public edge (VPS)
+    → thin public edge (vps.hikd.ai Container, or a plain VPS)
       → publish hikd-voice/session/<callId>/request   ─┐
       ← subscribe hikd-voice/session/<callId>/response ←┤  cdn.moq.pro
                                                        │
@@ -92,3 +92,28 @@ US local numbers remain about $1.00/mo each (fixed).
 - [runbook-moq-outbound.md](runbook-moq-outbound.md)
 - [benchmarks/moq-and-live-calls-2026-11-29.md](benchmarks/moq-and-live-calls-2026-11-29.md)
 - [cutover.md](cutover.md)
+
+## Two assistants and gaming-001 (29 November 2026)
+
+Primary GPU: **gaming-001**, always on, outbound MoQ only, models kept hot. Backup: **Alienware**, same outbound pattern. The edge fails over if gaming-001 heartbeats are stale or not warm, and rejects the call cleanly if neither GPU is ready.
+
+| Number | Persona | Assistant |
+|---|---|---|
+| +1 628 | Ranch Desk | B, Mastra (hikd-voice) |
+| +1 213 | Job Assistant | B, Mastra |
+| +1 661 | Meeting Watch | A, Pipecat |
+| +1 747 | Night Operator | A, Pipecat |
+
+Override with `NUMBER_FRAMEWORKS`. Both use the shared core, including name-first screening and the env-only caller-name blacklist.
+
+### E2EE coverage (see [e2ee.md](e2ee.md))
+
+- E2EE (rind): edge↔moq.pro↔GPU, and browser↔GPU when the client can run rind.
+- TLS only: Telnyx↔edge, booking HTTPS.
+- Plaintext (unavoidable): PSTN at Telnyx, and audio inside the edge and GPU so they can transcode / transcribe.
+
+### Keep-warm
+
+Preload STT, LLM and TTS at process start, then ping every `KEEP_WARM_MS` (default 30s) so the first call is not a 10.27s cold start like 747 on 29 Nov.
+
+The VPS edge now answers Telnyx media sockets and bridges PCM onto rind-encrypted MoQ session tracks. The GPU publishes encrypted health heartbeats and accepts encrypted offers. Production should use `https://cdn.moq.pro/hikd` plus a token from `MOQ_RELAY_JWT_FILE` (preferred) or `MOQ_RELAY_JWT` (aliases `MOQ_TOKEN`, `MOQ_JWT`), not `/anon`.

@@ -1,0 +1,12 @@
+{
+  "name": "KD's Assistant",
+  "agentName": "KD's assistant",
+  "ownerName": "KD",
+  "ownerShort": "KD",
+  "businessTimeZone": "America/Los_Angeles",
+  "greeting": "This is KD's assistant. I can set up a meeting, take a message, or tell you how to reach KD. May I have your name?",
+  "closing": "Thanks for calling. Goodbye.",
+  "voices": ["af_heart"],
+  "tools": ["get_available_times", "book_meeting", "take_message", "end_call"],
+  "memory": { "lastMessages": 16 }
+}

@@ -2,7 +2,7 @@
 
 Source of truth: the live Telnyx AI assistant **KD's Assistant**, version `20261123T192401269286` ("Happy-to ban, sales message-only, wait"), exported 29 November 2026, 7:16 PM PT. The machine-readable copy is [kds-assistant-telnyx-v20261123.json](./kds-assistant-telnyx-v20261123.json). Tool header secrets and API key refs were omitted.
 
-This is the last production Telnyx-hosted agent. hikd-voice clones its booking flow, greeting pattern, and guardrails into one shared assistant core (`src/assistant/core.ts`). Each hikd-voice line is a persona on top of that core.
+This is the Telnyx-hosted reference for both implementations of KD's Assistant. The `kds-assistant` overlay and shared instructions carry its booking flow, greeting pattern, public-work context and guardrails into Mastra and native Pipecat. All four numbers use that same overlay.
 
 ## Identity and model
 

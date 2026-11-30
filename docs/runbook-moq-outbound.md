@@ -31,7 +31,8 @@ On the GPU process (hikd-voice):
 
 ```
 MOQ_RELAY_URL=https://cdn.moq.pro/anon
-MOQ_RELAY_JWT=          # optional; required if anon publish/subscribe is later restricted
+MOQ_RELAY_JWT_FILE=     # preferred: path to a 600-permission JWT file, outside the repo
+MOQ_RELAY_JWT=          # optional inline alias; required if anon publish/subscribe is later restricted
 MOQ_OFFER_SECRET=       # only if a control bridge will POST /moq/offer
 ```
 
@@ -41,7 +42,7 @@ For production, prefer a dedicated prefix under a moq.pro account rather than a 
 
 ## Recommended layout
 
-1. **Thin public edge** (small VPS with a public IP, not a Cloudflare Worker and not cloudflared):
+1. **Thin public edge** (Cloudflare Container at `vps.hikd.ai`, or a small VPS with a public IP; not a Worker rewrite and not cloudflared into the GPU):
    - Receives Telnyx Call Control webhooks and media.
    - Publishes caller audio to `hikd-voice/session/<callId>/request`.
    - Subscribes to `hikd-voice/session/<callId>/response` and streams TTS back to Telnyx.
@@ -70,3 +71,38 @@ Only if the edge VM is not ready:
 - Pipecat hang catalog / codec negotiation on these tracks.
 - Encrypted track ciphers and `MOQ_MIRROR_URL`.
 - Automatic cutover of `voice.hikd.ai` off `alienware-gpu-worker`. That DNS change is a live routing change and needs an explicit go-ahead.
+
+## gaming-001 (primary) and Alienware (backup)
+
+- gaming-001 is the always-on GPU: Oracle Linux 10, Ryzen 9 5900XT, 2× RTX 5060 Ti 16 GB, vLLM already installed. Install `deploy/hikd-voice-gpu.service` with `GPU_ID=gaming-001`, `E2EE_ROOT_SECRET`, `MOQ_RELAY_URL=https://cdn.moq.pro/anon`, calendar env, `NUMBER_TEMPLATES`, `overlays/hikd`, and optional `CALLER_NAME_BLACKLIST_FILE` on disk (not in the repo).
+- The process preloads STT/LLM/TTS and pings them every `KEEP_WARM_MS`. systemd `Restart=always`.
+
+- On gaming-001, install the user units `deploy/hikd-voice-gpu-mastra.service`, `deploy/hikd-voice-gpu-pipecat.service`, and `deploy/hikd-voice-pipecat-pipeline.service` (Restart=always). Env lives in `/home/admin/.config/hikd-voice/gpu.env` (0600). The JWT is `/home/admin/.secrets/moq-pro-hikd.jwt` and the rind root is `/home/admin/.secrets/hikd-e2ee-root` (both 0600, never in the repo). Set `MOQ_RELAY_URL=https://cdn.moq.pro/hikd`. Leave the caller blacklist unset until Kyle provides names. Do not stop the existing `ptsn-llm` llama-server on GPU1 or the Ground Control `ffmpeg` process.
+- Alienware uses the same unit with `GPU_ID=alienware`. Outbound MoQ only on both.
+- The VPS edge (`deploy/hikd-voice-edge.service` or `Dockerfile.edge`) needs the same `E2EE_ROOT_SECRET`, Telnyx keys, and `PUBLIC_MEDIA_URL` on the VPS. It rejects calls if neither GPU is warm.
+- Do not change Telnyx routing or `voice.hikd.ai` until Kyle approves the cutover.
+- Caller-name blacklist: put names in `/etc/hikd-voice/blacklist.txt` and set `CALLER_NAME_BLACKLIST_FILE`. Never commit that file.
+
+## What Kyle still needs to provide
+
+1. A VPS host (public IP) for the edge, and approval to install the unit / Docker image there.
+2. A moq.pro JWT if anon publish is later restricted (anon worked for probes).
+3. `E2EE_ROOT_SECRET` (32+ characters) to be placed in edge and GPU env only.
+4. The caller-name blacklist (file or env), supplied out of band.
+5. Explicit approval before pointing `voice.hikd.ai` and Telnyx webhooks at the VPS.
+
+## moq.pro account (not /anon)
+
+moq.pro authenticates with a JWT on the relay URL: `https://cdn.moq.pro/<project>?jwt=<token>`. Claims are path-scoped (`root`, plus `put`/`publish` and `get`/`subscribe`, often written as `put`/`get`). The dashboard/project issues a signing JWK; tokens can also be minted with `moq auth sign` or MoQ Studio `signMoqToken`.
+
+For hikd-voice set:
+
+```
+MOQ_RELAY_URL=https://cdn.moq.pro/hikd
+MOQ_RELAY_JWT_FILE=   # preferred: 600-permission JWT file, not in the repo
+# MOQ_RELAY_JWT=      # or MOQ_TOKEN / MOQ_JWT if you must set the token inline
+```
+
+Mint a publish+subscribe token whose `root` is `hikd` (the moq.pro project) with `moq auth sign` (or `@moq/auth sign`, or MoQ Studio `signMoqToken`). Scope `put`/`get` (or `publish`/`subscribe`) to `**`, or narrower to `hikd-voice/**` so session tracks live under `hikd/hikd-voice/...`. The signing JWK must be the key registered on that moq.pro project; cdn.moq.pro returns 401 for a token signed by a key it does not trust, including on `/anon`. Where to get the registered key: moq.pro project settings for the `hikd` project (https://moq.pro/project/hikd/monitor/broadcasts; same account that already hosts `moq-time-for-goats` and `moqfeeder`). Do not reuse the paddock Worker `MOQ_JWT` (that one is subscribe-only for yard viewers).
+
+If `MOQ_RELAY_URL` is unset and a token is present, hikd-voice defaults to `https://cdn.moq.pro/hikd`. Session tracks stay under `hikd-voice/...` inside that project (e.g. `hikd/hikd-voice/session/...`).
