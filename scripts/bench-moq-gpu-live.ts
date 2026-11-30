@@ -1,0 +1,208 @@
+/**
+ * Live TTFA through cdn.moq.pro/hikd + rind to real gaming-001 workers.
+ * Measures greeting and post-utterance time-to-first-audio for Mastra and Pipecat.
+ *
+ *   MOQ_RELAY_URL=https://cdn.moq.pro/hikd \
+ *   MOQ_RELAY_JWT_FILE=... E2EE_ROOT_SECRET_FILE=... \
+ *   node --import tsx scripts/bench-moq-gpu-live.ts --concurrency 1 --rounds 3
+ *
+ * Never prints tokens or the root secret.
+ */
+import { readFileSync } from "node:fs";
+import { parseRootSecret } from "../src/transport/rind-e2ee.ts";
+import { loadRind } from "../src/crypto/rind.ts";
+import { createHostedMoqTransport, publicRelayUrl, relayUrlFromEnv } from "../src/transport/moq-relay.ts";
+import { callTrackCiphers } from "../src/transport/rind-e2ee.ts";
+import { encodeOffer, startTrackPublisher } from "../src/gpu/control.ts";
+import { offerBroadcastPath } from "../src/transport/moq-relay.ts";
+import type { AssistantFramework } from "../src/assistant/frameworks.ts";
+
+function arg(name: string, fallback: string): string {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1]! : fallback;
+}
+
+function pct(values: number[], p: number): number {
+  if (!values.length) return NaN;
+  const s = [...values].sort((a, b) => a - b);
+  const i = Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1));
+  return s[i]!;
+}
+
+function median(values: number[]): number {
+  if (!values.length) return NaN;
+  const s = [...values].sort((a, b) => a - b);
+  return (s[Math.floor((s.length - 1) / 2)]! + s[Math.floor(s.length / 2)]!) / 2;
+}
+
+function rootSecret(): Uint8Array {
+  const file = process.env.E2EE_ROOT_SECRET_FILE?.trim();
+  const raw = file ? readFileSync(file, "utf8").trim() : process.env.E2EE_ROOT_SECRET?.trim();
+  if (!raw) throw new Error("set E2EE_ROOT_SECRET_FILE or E2EE_ROOT_SECRET");
+  return parseRootSecret(raw);
+}
+
+/** 16-bit LE PCM tone used only when --wav is omitted (not a speech fixture). */
+function tonePcm(seconds = 1.2, rate = 16000): Int16Array {
+  const n = Math.floor(seconds * rate);
+  const out = new Int16Array(n);
+  for (let i = 0; i < n; i++) out[i] = Math.round(8000 * Math.sin((2 * Math.PI * 440 * i) / rate));
+  return out;
+}
+
+function loadWavPcm(path: string): { pcm: Int16Array; sampleRate: number } {
+  const buf = readFileSync(path);
+  if (buf.toString("ascii", 0, 4) !== "RIFF") throw new Error(`not a wav: ${path}`);
+  const rate = buf.readUInt32LE(24);
+  const bits = buf.readUInt16LE(34);
+  const ch = buf.readUInt16LE(22);
+  const dataAt = buf.indexOf(Buffer.from("data"));
+  const payload = buf.subarray(dataAt + 8);
+  if (bits !== 16) throw new Error("wav must be 16-bit PCM");
+  const samples = new Int16Array(payload.buffer, payload.byteOffset, Math.floor(payload.byteLength / 2));
+  if (ch === 1) return { pcm: samples, sampleRate: rate };
+  const mono = new Int16Array(Math.floor(samples.length / ch));
+  for (let i = 0; i < mono.length; i++) mono[i] = samples[i * ch]!;
+  return { pcm: mono, sampleRate: rate };
+}
+
+async function oneCall(opts: {
+  framework: AssistantFramework;
+  to: string;
+  pcm: Int16Array;
+  sampleRate: number;
+  timeoutMs: number;
+}): Promise<{ ok: boolean; greetingMs?: number; turnMs?: number; error?: string; audioBytes: number }> {
+  const rind = await loadRind();
+  const root = rootSecret();
+  const url = relayUrlFromEnv();
+  const callId = `bench-${opts.framework}-${crypto.randomUUID()}`;
+  const offerPub = await startTrackPublisher({ url, path: offerBroadcastPath("gaming-001", opts.framework) });
+  const caller = await createHostedMoqTransport({
+    url,
+    call: { transport: "moq", callId, from: "+12125550100", to: opts.to },
+    role: "caller",
+    ciphers: callTrackCiphers(rind, root, callId),
+  });
+  const tOffer = performance.now();
+  let firstAudioAt: number | undefined;
+  let secondBurstAt: number | undefined;
+  let audioBytes = 0;
+  let lastAudioAt = 0;
+  caller.onAudio((frame) => {
+    const now = performance.now();
+    audioBytes += frame.pcm16.byteLength;
+    if (firstAudioAt === undefined) firstAudioAt = now;
+    else if (secondBurstAt === undefined && lastAudioAt && now - lastAudioAt > 350 && now > tSent) secondBurstAt = now;
+    lastAudioAt = now;
+  });
+  offerPub.write(encodeOffer(rind, root, {
+    callId,
+    from: "+12125550100",
+    to: opts.to,
+    framework: opts.framework,
+    gpuId: "gaming-001",
+  }));
+  const tSent = await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout waiting for greeting audio")), opts.timeoutMs);
+    const tick = setInterval(() => {
+      if (firstAudioAt !== undefined) {
+        clearInterval(tick);
+        clearTimeout(timer);
+        resolve(performance.now());
+      }
+    }, 20);
+  }).catch((err) => {
+    caller.close();
+    offerPub.close();
+    throw err;
+  });
+
+  // After greeting starts, wait a beat then send the caller utterance + 400ms silence.
+  await new Promise((r) => setTimeout(r, 400));
+  const rate = opts.sampleRate;
+  const frame = Math.floor(rate * 0.02);
+  const tUtt = performance.now();
+  for (let i = 0; i < opts.pcm.length; i += frame) {
+    const slice = opts.pcm.subarray(i, i + frame);
+    await caller.sendAudio({ pcm16: slice, sampleRate: rate, timestampMs: Date.now() });
+  }
+  const silence = new Int16Array(Math.floor(rate * 0.45));
+  await caller.sendAudio({ pcm16: silence, sampleRate: rate, timestampMs: Date.now() });
+
+  const turnDeadline = performance.now() + opts.timeoutMs;
+  while (performance.now() < turnDeadline) {
+    if (secondBurstAt !== undefined) break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  await caller.sendHangup("bench_done").catch(() => {});
+  caller.close();
+  offerPub.close();
+  return {
+    ok: firstAudioAt !== undefined,
+    greetingMs: firstAudioAt !== undefined ? firstAudioAt - tOffer : undefined,
+    turnMs: secondBurstAt !== undefined ? secondBurstAt - tUtt : undefined,
+    audioBytes,
+  };
+}
+
+async function runGroup(framework: AssistantFramework, to: string, n: number, pcm: Int16Array, sampleRate: number, timeoutMs: number) {
+  const started = Date.now();
+  const results = await Promise.all(Array.from({ length: n }, () =>
+    oneCall({ framework, to, pcm, sampleRate, timeoutMs }).catch((err) => ({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      audioBytes: 0,
+    })),
+  ));
+  const greet = results.map((r) => r.greetingMs).filter((v): v is number => typeof v === "number");
+  const turn = results.map((r) => r.turnMs).filter((v): v is number => typeof v === "number");
+  const fails = results.filter((r) => !r.ok || r.error);
+  return {
+    framework,
+    concurrency: n,
+    ok: results.length - fails.length,
+    fail: fails.length,
+    errors: fails.map((f) => f.error).filter(Boolean).slice(0, 4),
+    elapsedMs: Date.now() - started,
+    greeting: greet.length ? { n: greet.length, p50: median(greet), p95: pct(greet, 95) } : undefined,
+    turn: turn.length ? { n: turn.length, p50: median(turn), p95: pct(turn, 95) } : undefined,
+  };
+}
+
+async function main() {
+  const concurrency = Number(arg("concurrency", "1"));
+  const rounds = Number(arg("rounds", "1"));
+  const timeoutMs = Number(arg("timeout", "45000"));
+  const wav = arg("wav", "");
+  const audio = wav ? loadWavPcm(wav) : { pcm: tonePcm(), sampleRate: 16000 };
+  const url = relayUrlFromEnv();
+  const report: unknown[] = [];
+  console.log(JSON.stringify({
+    starting: true,
+    relay: publicRelayUrl(url),
+    concurrency,
+    rounds,
+    wav: wav || "tone",
+    sampleRate: audio.sampleRate,
+  }));
+  for (let r = 0; r < rounds; r++) {
+    // Both assistants at the same time, N concurrent calls each.
+    const [mastra, pipecat] = await Promise.all([
+      runGroup("mastra", "+16285611999", concurrency, audio.pcm, audio.sampleRate, timeoutMs),
+      runGroup("pipecat", "+16615420572", concurrency, audio.pcm, audio.sampleRate, timeoutMs),
+    ]);
+    report.push({ round: r + 1, mastra, pipecat });
+    console.log(JSON.stringify({ round: r + 1, mastra, pipecat }));
+  }
+  const flat = (fw: "mastra" | "pipecat", key: "greeting" | "turn") =>
+    (report as Array<Record<string, { [k: string]: { [j: string]: { p50: number; p95: number } } }>>)
+      .map((row) => row[fw]?.[key])
+      .filter(Boolean);
+  console.log(JSON.stringify({ done: true, rounds: report }, null, 2));
+}
+
+main().catch((err) => {
+  console.error(String(err instanceof Error ? err.message : err));
+  process.exit(1);
+});

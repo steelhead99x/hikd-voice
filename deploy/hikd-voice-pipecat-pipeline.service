@@ -1,0 +1,18 @@
+[Unit]
+Description=hikd-voice Pipecat Python pipeline (loopback WS, real STT/LLM/TTS)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/admin/code/hikd-voice/assistants/pipecat
+Environment=PATH=/home/admin/code/hikd-voice/assistants/pipecat/.venv/bin:/usr/bin:/bin
+Environment=PIPECAT_ECHO=0
+Environment=PIPECAT_HOST=127.0.0.1
+Environment=PIPECAT_PORT=7860
+EnvironmentFile=/home/admin/.config/hikd-voice/gpu.env
+ExecStart=/home/admin/code/hikd-voice/assistants/pipecat/.venv/bin/python pipeline.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

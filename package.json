@@ -54,7 +54,8 @@
     "edge": "node --import tsx src/cli-edge.ts",
     "bench:moq-e2ee": "node --import tsx scripts/bench-moq-e2ee.ts",
     "test:e2e": "MOQ_LIVE=1 node --import tsx --test --test-timeout=120000 test/edge-moq-e2e.test.ts test/moq-e2ee.live.test.ts",
-    "pipecat": "python3 assistants/pipecat/pipeline.py"
+    "pipecat": "python3 assistants/pipecat/pipeline.py",
+    "bench:moq-gpu-live": "node --import tsx scripts/bench-moq-gpu-live.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.96",

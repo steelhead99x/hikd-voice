@@ -8,15 +8,24 @@ in lockstep with src/assistant/screening.ts and the uc.hikd.ai calendar URLs in
 core-manifest.json.
 
   PIPECAT_ECHO=1      # tests: echo audio, apply screening on text frames
+  PIPECAT_ECHO=0      # real STT/LLM/TTS against OpenAI-compatible loopback endpoints
   PIPECAT_PORT=7860
   CALLER_NAME_BLACKLIST=  # env only, never from the repo
 """
 from __future__ import annotations
 
 import asyncio
+import audioop
+import base64
+import io
 import json
 import os
+import struct
 import sys
+import time
+import urllib.error
+import urllib.request
+import wave
 from pathlib import Path
 
 try:
@@ -56,6 +65,18 @@ def load_manifest() -> dict:
     return json.loads(path.read_text())
 
 
+def persona_for(manifest: dict, to: str | None) -> dict:
+    personas = manifest.get("personas") or []
+    if to:
+        for p in personas:
+            if p.get("e164") == to:
+                return p
+    return personas[0] if personas else {
+        "greeting": "Hi, this is the assistant on this line. May I have your name?",
+        "instructions": "Get the caller's name first. Do not say KD or Kyle until you have it.",
+    }
+
+
 class ScreeningState:
     def __init__(self, blacklist: list[str]):
         self.blacklist = blacklist
@@ -93,7 +114,123 @@ if PIPECAT_AVAILABLE:
             await self.push_frame(frame, direction)
 
 
-async def handle(ws, state: ScreeningState, echo: bool):
+def _b64_pcm(pcm: bytes) -> str:
+    return base64.b64encode(pcm).decode("ascii")
+
+
+def _pcm_b64(b64: str) -> bytes:
+    return base64.b64decode(b64)
+
+
+def _resample(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
+    if src_rate == dst_rate or not pcm:
+        return pcm
+    converted, _ = audioop.ratecv(pcm, 2, 1, src_rate, dst_rate, None)
+    return converted
+
+
+def _wav_bytes(pcm: bytes, sample_rate: int) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def _rms(pcm: bytes) -> float:
+    if len(pcm) < 2:
+        return 0.0
+    return float(audioop.rms(pcm, 2))
+
+
+def _http_json(url: str, payload: dict, api_key: str | None, timeout: float = 30.0, stream: bool = False):
+    data = json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, method="POST")
+    req.add_header("content-type", "application/json")
+    if api_key:
+        req.add_header("authorization", f"Bearer {api_key}")
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def transcribe(pcm: bytes, sample_rate: int) -> str:
+    base = os.environ.get("STT_BASE_URL", "http://127.0.0.1:8710/v1").rstrip("/")
+    model = os.environ.get("STT_MODEL", "whisper-1")
+    key = os.environ.get("STT_API_KEY") or None
+    wav = _wav_bytes(_resample(pcm, sample_rate, 16000), 16000)
+    boundary = "----hikdPipecat"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n"
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
+        f"Content-Type: audio/wav\r\n\r\n"
+    ).encode() + wav + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(f"{base}/audio/transcriptions", data=body, method="POST")
+    req.add_header("content-type", f"multipart/form-data; boundary={boundary}")
+    if key:
+        req.add_header("authorization", f"Bearer {key}")
+    with urllib.request.urlopen(req, timeout=30) as res:
+        out = json.loads(res.read().decode())
+    return str(out.get("text") or "").strip()
+
+
+def chat_reply(messages: list[dict]) -> str:
+    base = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:8080/v1").rstrip("/")
+    model = os.environ.get("LLM_MODEL", "qwen3-4b-instruct-2507")
+    key = os.environ.get("LLM_API_KEY") or "local"
+    payload = {"model": model, "messages": messages, "temperature": 0.3, "max_tokens": 160, "stream": False}
+    req = urllib.request.Request(f"{base}/chat/completions", data=json.dumps(payload).encode(), method="POST")
+    req.add_header("content-type", "application/json")
+    if key:
+        req.add_header("authorization", f"Bearer {key}")
+    with urllib.request.urlopen(req, timeout=60) as res:
+        out = json.loads(res.read().decode())
+    return str(out["choices"][0]["message"]["content"]).strip()
+
+
+def synthesize(text: str) -> tuple[bytes, int]:
+    base = os.environ.get("TTS_BASE_URL", "http://127.0.0.1:8711/v1").rstrip("/")
+    model = os.environ.get("TTS_MODEL", "kokoro")
+    voice = os.environ.get("TTS_VOICE", "af_heart")
+    fmt = os.environ.get("TTS_FORMAT", "pcm")
+    rate = int(os.environ.get("TTS_SAMPLE_RATE", "24000"))
+    key = os.environ.get("TTS_API_KEY") or None
+    payload = {"model": model, "input": text, "voice": voice, "response_format": fmt}
+    req = urllib.request.Request(f"{base}/audio/speech", data=json.dumps(payload).encode(), method="POST")
+    req.add_header("content-type", "application/json")
+    if key:
+        req.add_header("authorization", f"Bearer {key}")
+    with urllib.request.urlopen(req, timeout=30) as res:
+        raw = res.read()
+        ctype = res.headers.get("content-type", "")
+    if fmt == "pcm" and "json" not in ctype:
+        return raw, rate
+    if raw[:4] == b"RIFF":
+        with wave.open(io.BytesIO(raw), "rb") as w:
+            return w.readframes(w.getnframes()), w.getframerate()
+    return raw, rate
+
+
+def maybe_take_name(state: ScreeningState, text: str) -> None:
+    if state.name or not text:
+        return
+    # First user turn after the greeting is usually the name if it is short.
+    cleaned = text.strip().strip(".!?,")
+    words = cleaned.split()
+    if 1 <= len(words) <= 4 and not any(w.lower() in {"hi", "hello", "hey"} and len(words) == 1 for w in words):
+        # "Hi, this is Sam" / "Sam" / "My name is Sam"
+        lower = cleaned.lower()
+        if lower.startswith("my name is "):
+            cleaned = cleaned[11:]
+        elif lower.startswith("this is "):
+            cleaned = cleaned[8:]
+        elif lower.startswith("i'm ") or lower.startswith("i am "):
+            cleaned = cleaned.split(" ", 2)[-1] if lower.startswith("i am ") else cleaned[4:]
+        if cleaned and not any(tok in lower for tok in ("looking", "interview", "meeting", "schedule", "kd", "kyle")):
+            state.record(cleaned)
+
+
+async def handle_echo(ws, state: ScreeningState):
     async for raw in ws:
         if isinstance(raw, bytes):
             continue
@@ -102,7 +239,7 @@ async def handle(ws, state: ScreeningState, echo: bool):
         except json.JSONDecodeError:
             continue
         typ = msg.get("type")
-        if typ == "audio" and echo:
+        if typ == "audio":
             await ws.send(raw if isinstance(raw, str) else json.dumps(msg))
         elif typ == "text":
             text = str(msg.get("text") or "")
@@ -114,6 +251,102 @@ async def handle(ws, state: ScreeningState, echo: bool):
             else:
                 await ws.send(json.dumps({"type": "text", "text": text}))
         elif typ == "end":
+            await ws.send(json.dumps({"type": "end"}))
+            break
+
+
+async def send_pcm(ws, pcm: bytes, sample_rate: int, out_rate: int):
+    chunk = _resample(pcm, sample_rate, out_rate)
+    # 20 ms frames
+    frame = int(out_rate * 0.02) * 2
+    if frame < 2:
+        frame = len(chunk) or 2
+    for i in range(0, len(chunk), frame):
+        piece = chunk[i : i + frame]
+        if piece:
+            await ws.send(json.dumps({"type": "audio", "pcm": _b64_pcm(piece), "sampleRate": out_rate}))
+            await asyncio.sleep(0)  # yield
+
+
+async def handle_live(ws, state: ScreeningState, manifest: dict):
+    persona = persona_for(manifest, None)
+    out_rate = 8000
+    sample_rate = 8000
+    buf = bytearray()
+    voiced = False
+    silence_ms = 0
+    history: list[dict] = []
+    greeted = False
+    turn_end_ms = int(os.environ.get("TURN_END_SILENCE_MS", "260"))
+    energy = int(os.environ.get("PIPECAT_VAD_RMS", "250"))
+
+    async def greet():
+        nonlocal greeted, history
+        if greeted:
+            return
+        greeting = persona.get("greeting") or "Hi, this is the assistant on this line. May I have your name?"
+        instructions = persona.get("instructions") or ""
+        history = [
+            {"role": "system", "content": instructions},
+            {"role": "assistant", "content": greeting},
+        ]
+        pcm, rate = await asyncio.to_thread(synthesize, greeting)
+        await send_pcm(ws, pcm, rate, out_rate)
+        greeted = True
+
+    async def flush_turn():
+        nonlocal buf, voiced, silence_ms
+        if not buf:
+            return
+        pcm = bytes(buf)
+        buf.clear()
+        voiced = False
+        silence_ms = 0
+        text = await asyncio.to_thread(transcribe, pcm, sample_rate)
+        if not text:
+            return
+        maybe_take_name(state, text)
+        if state.blacklisted:
+            reply = BLACKLIST_DEFLECTION
+        else:
+            history.append({"role": "user", "content": text})
+            reply = await asyncio.to_thread(chat_reply, history)
+            history.append({"role": "assistant", "content": reply})
+        pcm, rate = await asyncio.to_thread(synthesize, reply)
+        await send_pcm(ws, pcm, rate, out_rate)
+
+    async for raw in ws:
+        if isinstance(raw, bytes):
+            continue
+        try:
+            msg = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        typ = msg.get("type")
+        if typ == "start":
+            persona = persona_for(manifest, msg.get("to"))
+            if msg.get("sampleRate"):
+                out_rate = int(msg["sampleRate"])
+                sample_rate = out_rate
+            await greet()
+        elif typ == "audio":
+            if not greeted:
+                await greet()
+            piece = _pcm_b64(str(msg.get("pcm") or ""))
+            rate = int(msg.get("sampleRate") or sample_rate)
+            if rate != sample_rate:
+                piece = _resample(piece, rate, sample_rate)
+            buf.extend(piece)
+            dur_ms = 1000.0 * (len(piece) / 2) / max(sample_rate, 1)
+            if _rms(piece) >= energy:
+                voiced = True
+                silence_ms = 0
+            elif voiced:
+                silence_ms += dur_ms
+                if silence_ms >= turn_end_ms:
+                    await flush_turn()
+        elif typ == "end":
+            await flush_turn()
             await ws.send(json.dumps({"type": "end"}))
             break
 
@@ -139,7 +372,10 @@ async def main():
     )
 
     async def handler(ws):
-        await handle(ws, ScreeningState(blacklist), echo)
+        if echo:
+            await handle_echo(ws, ScreeningState(blacklist))
+        else:
+            await handle_live(ws, ScreeningState(blacklist), manifest)
 
     async with serve(handler, host, port) as server:
         sock = server.sockets[0] if getattr(server, "sockets", None) else None

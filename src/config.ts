@@ -2,6 +2,16 @@ import { readFileSync } from "node:fs";
 import { loadNameBlacklist } from "./assistant/screening.ts";
 import { parseNumberBindings } from "./templates/index.ts";
 import { DEFAULT_MOQ_PROJECT, DEFAULT_MOQ_RELAY_URL, relayJwtFromEnv } from "./transport/moq-relay.ts";
+
+function secretFromEnv(env: Env, inlineKey: string, fileKey: string): string | undefined {
+  const inline = env[inlineKey]?.trim();
+  if (inline) return inline;
+  const file = env[fileKey]?.trim();
+  if (!file) return undefined;
+  const text = readFileSync(file, "utf8").trim();
+  return text || undefined;
+}
+
 /**
  * Configuration, from environment variables only. See .env.example for every key.
  * Nothing here has a real default for a secret, a phone number or a hostname.
@@ -147,6 +157,7 @@ function endpoint(env: Env, prefix: string, allowLoopback: boolean, modelDefault
 }
 
 export function loadConfig(env: Env = process.env): Config {
+  const gpuOutbound = env.GPU_ID === "gaming-001" || env.GPU_ID === "alienware";
   const allowLoopback = bool(env, "ALLOW_INSECURE_LOOPBACK", false);
   const encoding = (env.TELNYX_STREAM_CODEC ?? "PCMU").toUpperCase() as TelephonyEncoding;
   if (!["PCMU", "PCMA", "L16"].includes(encoding)) throw new ConfigError("TELNYX_STREAM_CODEC must be PCMU, PCMA or L16");
@@ -159,7 +170,9 @@ export function loadConfig(env: Env = process.env): Config {
   }
   const effort = (env.XAI_REASONING_EFFORT ?? "xhigh") as "low" | "medium" | "high" | "xhigh";
   if (!["low", "medium", "high", "xhigh"].includes(effort)) throw new ConfigError("XAI_REASONING_EFFORT must be low, medium, high or xhigh");
-  const secret = req(env, "STREAM_TOKEN_SECRET");
+  const secret = gpuOutbound
+    ? (env.STREAM_TOKEN_SECRET?.trim() || "gpu-outbound-unused-stream-token-32ch")
+    : req(env, "STREAM_TOKEN_SECRET");
   if (secret.length < 32) throw new ConfigError("STREAM_TOKEN_SECRET must be at least 32 characters");
   const allowed = (env.ALLOWED_NUMBERS ?? "")
     .split(",")
@@ -175,10 +188,14 @@ export function loadConfig(env: Env = process.env): Config {
   return {
     port: num(env, "PORT", 8787),
     host: env.HOST ?? "0.0.0.0",
-    publicMediaUrl: assertSecureUrl(req(env, "PUBLIC_MEDIA_URL"), "PUBLIC_MEDIA_URL", allowLoopback, ["wss:"]),
+    publicMediaUrl: gpuOutbound
+      ? (env.PUBLIC_MEDIA_URL?.trim()
+        ? assertSecureUrl(env.PUBLIC_MEDIA_URL, "PUBLIC_MEDIA_URL", allowLoopback, ["wss:"])
+        : "wss://127.0.0.1/gpu-outbound-unused")
+      : assertSecureUrl(req(env, "PUBLIC_MEDIA_URL"), "PUBLIC_MEDIA_URL", allowLoopback, ["wss:"]),
     telnyx: {
-      apiKey: req(env, "TELNYX_API_KEY"),
-      publicKey: req(env, "TELNYX_PUBLIC_KEY"),
+      apiKey: gpuOutbound ? (env.TELNYX_API_KEY?.trim() || "gpu-outbound-unused") : req(env, "TELNYX_API_KEY"),
+      publicKey: gpuOutbound ? (env.TELNYX_PUBLIC_KEY?.trim() || "gpu-outbound-unused") : req(env, "TELNYX_PUBLIC_KEY"),
       apiBase: assertSecureUrl(env.TELNYX_API_BASE ?? "https://api.telnyx.com/v2", "TELNYX_API_BASE", allowLoopback),
       encoding,
       sampleRate,
@@ -238,7 +255,7 @@ export function loadConfig(env: Env = process.env): Config {
       const url = env.MOQ_RELAY_URL?.trim() || (jwt ? `https://cdn.moq.pro/${project}` : DEFAULT_MOQ_RELAY_URL);
       return { url, jwt, project };
     })(),
-    e2eeRootSecret: env.E2EE_ROOT_SECRET?.trim() || undefined,
+    e2eeRootSecret: secretFromEnv(env, "E2EE_ROOT_SECRET", "E2EE_ROOT_SECRET_FILE"),
     callerNameBlacklist: loadNameBlacklist(env, env.CALLER_NAME_BLACKLIST_FILE
       ? (path) => readFileSync(path, "utf8")
       : undefined),

@@ -43,6 +43,17 @@ export function connectPipecatBridge(opts: PipecatBridgeOptions): { close: () =>
     opts.onClose?.();
   };
 
+  ws.once("open", () => {
+    if (closed || ws.readyState !== ws.OPEN) return;
+    ws.send(JSON.stringify({
+      type: "start",
+      callId: opts.moq.meta.callId,
+      from: opts.moq.meta.from,
+      to: opts.moq.meta.to,
+      sampleRate: opts.sampleRate,
+    }));
+  });
+
   opts.moq.onAudio((frame) => {
     if (closed || ws.readyState !== ws.OPEN) return;
     ws.send(JSON.stringify({ type: "audio", pcm: pcmToB64(frame.pcm16), sampleRate: frame.sampleRate }));

@@ -76,6 +76,8 @@ Only if the edge VM is not ready:
 
 - gaming-001 is the always-on GPU: Oracle Linux 10, Ryzen 9 5900XT, 2× RTX 5060 Ti 16 GB, vLLM already installed. Install `deploy/hikd-voice-gpu.service` with `GPU_ID=gaming-001`, `E2EE_ROOT_SECRET`, `MOQ_RELAY_URL=https://cdn.moq.pro/anon`, calendar env, `NUMBER_TEMPLATES`, `overlays/hikd`, and optional `CALLER_NAME_BLACKLIST_FILE` on disk (not in the repo).
 - The process preloads STT/LLM/TTS and pings them every `KEEP_WARM_MS`. systemd `Restart=always`.
+
+- On gaming-001, install the user units `deploy/hikd-voice-gpu-mastra.service`, `deploy/hikd-voice-gpu-pipecat.service`, and `deploy/hikd-voice-pipecat-pipeline.service` (Restart=always). Env lives in `/home/admin/.config/hikd-voice/gpu.env` (0600). The JWT is `/home/admin/.secrets/moq-pro-hikd.jwt` and the rind root is `/home/admin/.secrets/hikd-e2ee-root` (both 0600, never in the repo). Set `MOQ_RELAY_URL=https://cdn.moq.pro/hikd`. Leave the caller blacklist unset until Kyle provides names. Do not stop the existing `ptsn-llm` llama-server on GPU1 or the Ground Control `ffmpeg` process.
 - Alienware uses the same unit with `GPU_ID=alienware`. Outbound MoQ only on both.
 - The VPS edge (`deploy/hikd-voice-edge.service` or `Dockerfile.edge`) needs the same `E2EE_ROOT_SECRET`, Telnyx keys, and `PUBLIC_MEDIA_URL` on the VPS. It rejects calls if neither GPU is warm.
 - Do not change Telnyx routing or `voice.hikd.ai` until Kyle approves the cutover.

@@ -78,3 +78,29 @@ test("MOQ_RELAY_JWT_FILE loads a token without putting it in the command line", 
     unlinkSync(file);
   }
 });
+
+test("GPU_ID=gaming-001 does not require Telnyx keys or a public media URL", () => {
+  const env = baseEnv({
+    GPU_ID: "gaming-001",
+    E2EE_ROOT_SECRET: "e2ee-root-secret-for-tests-32ch-min!!",
+  });
+  delete env.TELNYX_API_KEY;
+  delete env.TELNYX_PUBLIC_KEY;
+  delete env.PUBLIC_MEDIA_URL;
+  const c = loadConfig(env);
+  assert.equal(c.gpu?.id, "gaming-001");
+  assert.equal(c.e2eeRootSecret, "e2ee-root-secret-for-tests-32ch-min!!");
+  assert.match(c.publicMediaUrl, /gpu-outbound-unused/);
+  assert.equal(c.telnyx.apiKey, "gpu-outbound-unused");
+});
+
+test("E2EE_ROOT_SECRET_FILE loads a secret without putting it in the command line", () => {
+  const file = "/tmp/hikd-voice-test-e2ee.root";
+  writeFileSync(file, "e2ee-from-file-not-a-real-secret-32!!\n", { mode: 0o600 });
+  try {
+    const c = loadConfig(baseEnv({ GPU_ID: "gaming-001", E2EE_ROOT_SECRET_FILE: file }));
+    assert.equal(c.e2eeRootSecret, "e2ee-from-file-not-a-real-secret-32!!");
+  } finally {
+    unlinkSync(file);
+  }
+});
