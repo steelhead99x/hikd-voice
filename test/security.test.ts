@@ -58,6 +58,9 @@ test("redaction hides numbers, keys and transcripts", () => {
   const f = redactFields({ transcript: "my card is 4111", from: "+15551234567" });
   assert.notEqual(f.transcript, "my card is 4111");
   assert.doesNotMatch(String(f.from), /5551234567/);
+  const operationId = "c2f714aa-ad5b-4f8e-872a-014539005642";
+  assert.equal(redactFields({ operationId }).operationId, operationId);
+  assert.doesNotMatch(String(redactFields({ operationId: "+15551234567" }).operationId), /5551234567/);
 });
 
 test("rate limiter", () => {
