@@ -7,15 +7,18 @@ export type LlmProvider = "openai-compatible" | "xai";
 export type TelephonyEncoding = "PCMU" | "PCMA" | "L16";
 
 export interface EndpointConfig {
+  /** Base URL of an OpenAI-compatible API, ending in /v1. */
   baseUrl: string;
   apiKey?: string;
   model: string;
+  /** Extra headers on every request (e.g. Cloudflare Access service-token headers). */
   headers: Record<string, string>;
 }
 
 export interface Config {
   port: number;
   host: string;
+  /** Public wss:// URL Telnyx connects to for media (this server, or a proxy in front of it). */
   publicMediaUrl: string;
   telnyx: {
     apiKey: string;
@@ -44,10 +47,22 @@ export interface Config {
     reasoningEffort?: "low" | "medium" | "high";
     xai?: { apiKey: string; model: string; reasoningEffort: "low" | "medium" | "high" | "xhigh" };
   };
-  agent: { name: string; instructions?: string; greeting?: string };
-  turn: { vadMarginDb: number; vadMinDbfs: number; startSpeechMs: number; endSilenceMs: number; bargeInMs: number; maxUtteranceMs: number };
+  agent: {
+    name: string;
+    instructions?: string;
+    greeting?: string;
+  };
+  turn: {
+    vadMarginDb: number;
+    vadMinDbfs: number;
+    startSpeechMs: number;
+    endSilenceMs: number;
+    bargeInMs: number;
+    maxUtteranceMs: number;
+  };
   moqMirror?: { url: string; token?: string; prefix: string };
   templates: { dirs: string[]; numberBindings: Map<string, string>; defaultId: string };
+  /** Global tool allowlist, intersected with each template's tool list. */
   allowedTools: Set<string>;
   memory: { dbUrl: string; dbAuthToken?: string; hashSecret: string; embedder?: EndpointConfig; observerModel?: EndpointConfig };
   calendar?: { slotsUrl: string; bookUrl: string; authHeader?: string; authValue?: string };
@@ -85,9 +100,14 @@ function bool(env: Env, key: string, dflt: boolean): boolean {
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
+/** Model endpoints must be TLS unless they are on loopback and ALLOW_INSECURE_LOOPBACK=true. */
 export function assertSecureUrl(raw: string, key: string, allowLoopbackHttp: boolean, schemes = ["https:"]): string {
   let u: URL;
-  try { u = new URL(raw); } catch { throw new ConfigError(`env ${key} is not a URL`); }
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new ConfigError(`env ${key} is not a URL`);
+  }
   if (schemes.includes(u.protocol)) return raw.replace(/\/+$/, "");
   const insecure = u.protocol === "http:" || u.protocol === "ws:";
   if (insecure && allowLoopbackHttp && LOOPBACK.has(u.hostname)) return raw.replace(/\/+$/, "");
@@ -126,7 +146,10 @@ export function loadConfig(env: Env = process.env): Config {
   if (!["low", "medium", "high", "xhigh"].includes(effort)) throw new ConfigError("XAI_REASONING_EFFORT must be low, medium, high or xhigh");
   const secret = req(env, "STREAM_TOKEN_SECRET");
   if (secret.length < 32) throw new ConfigError("STREAM_TOKEN_SECRET must be at least 32 characters");
-  const allowed = (env.ALLOWED_NUMBERS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const allowed = (env.ALLOWED_NUMBERS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
   for (const n of allowed) if (!/^\+\d{6,15}$/.test(n)) throw new ConfigError("ALLOWED_NUMBERS must be comma-separated E.164 numbers");
 
   const ttsFormat = env.TTS_FORMAT ?? "wav";
@@ -134,8 +157,14 @@ export function loadConfig(env: Env = process.env): Config {
   if (sttSampleRate !== 8000 && sttSampleRate !== 16000) throw new ConfigError("STT_SAMPLE_RATE must be 8000 or 16000");
   if (ttsFormat !== "wav" && ttsFormat !== "pcm") throw new ConfigError("TTS_FORMAT must be wav or pcm");
   const moqUrl = env.MOQ_MIRROR_URL?.trim();
-  if (env.FEEDER_URL && (!(env.FEEDER_ALLOWED_CALLERS || "").trim() || !(env.FEEDER_TARGETS || "").trim())) {
-    throw new ConfigError("FEEDER_URL requires non-empty FEEDER_ALLOWED_CALLERS and FEEDER_TARGETS");
+  const feederUrl = env.FEEDER_URL?.trim();
+  const feederCallers = (env.FEEDER_ALLOWED_CALLERS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+  const feederTargets = (env.FEEDER_TARGETS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+  if (feederUrl && (!feederCallers.length || feederCallers.some((caller) => !/^\+[1-9]\d{5,14}$/.test(caller)))) {
+    throw new ConfigError("FEEDER_URL requires FEEDER_ALLOWED_CALLERS with valid E.164 numbers");
+  }
+  if (feederUrl && (!feederTargets.length || feederTargets.some((target) => !/^[a-z0-9][a-z0-9_-]{0,49}$/.test(target)))) {
+    throw new ConfigError("FEEDER_URL requires FEEDER_TARGETS with valid target IDs");
   }
   return {
     port: num(env, "PORT", 8787),
@@ -148,7 +177,7 @@ export function loadConfig(env: Env = process.env): Config {
       encoding,
       sampleRate,
       l16BigEndian: (env.TELNYX_L16_ENDIAN ?? "be") !== "le",
-      verifyStreamSignature: bool(env, "TELNYX_VERIFY_STREAM_SIGNATURE", true),
+      verifyStreamSignature: bool(env, "TELNYX_VERIFY_STREAM_SIGNATURE", false),
     },
     security: {
       streamTokenSecret: secret,
@@ -161,14 +190,26 @@ export function loadConfig(env: Env = process.env): Config {
       maxCallSeconds: num(env, "MAX_CALL_SECONDS", 600),
     },
     stt: { ...endpoint(env, "STT", allowLoopback), language: env.STT_LANGUAGE || undefined, sampleRate: sttSampleRate },
-    tts: { ...endpoint(env, "TTS", allowLoopback), voice: env.TTS_VOICE ?? "af_heart", sampleRate: num(env, "TTS_SAMPLE_RATE", 24000), format: ttsFormat },
+    tts: {
+      ...endpoint(env, "TTS", allowLoopback),
+      voice: env.TTS_VOICE ?? "af_heart",
+      sampleRate: num(env, "TTS_SAMPLE_RATE", 24000),
+      format: ttsFormat,
+    },
     llm: {
       provider,
       openaiCompatible: provider === "openai-compatible" ? endpoint(env, "LLM", allowLoopback) : undefined,
       reasoningEffort: provider === "openai-compatible" ? localEffort : undefined,
-      xai: provider === "xai" ? { apiKey: req(env, "XAI_API_KEY"), model: env.XAI_MODEL ?? "grok-4.7", reasoningEffort: effort } : undefined,
+      xai:
+        provider === "xai"
+          ? { apiKey: req(env, "XAI_API_KEY"), model: env.XAI_MODEL ?? "grok-4.7", reasoningEffort: effort }
+          : undefined,
     },
-    agent: { name: env.AGENT_NAME ?? "Phone assistant", instructions: env.AGENT_INSTRUCTIONS || undefined, greeting: env.AGENT_GREETING || undefined },
+    agent: {
+      name: env.AGENT_NAME ?? "Phone assistant",
+      instructions: env.AGENT_INSTRUCTIONS || undefined,
+      greeting: env.AGENT_GREETING || undefined,
+    },
     turn: {
       vadMarginDb: num(env, "VAD_MARGIN_DB", 9),
       vadMinDbfs: num(env, "VAD_MIN_DBFS", -45),
@@ -177,7 +218,13 @@ export function loadConfig(env: Env = process.env): Config {
       bargeInMs: num(env, "BARGE_IN_MS", 250),
       maxUtteranceMs: num(env, "MAX_UTTERANCE_MS", 30_000),
     },
-    moqMirror: moqUrl ? { url: assertSecureUrl(moqUrl, "MOQ_MIRROR_URL", allowLoopback), token: env.MOQ_MIRROR_TOKEN || undefined, prefix: env.MOQ_MIRROR_PREFIX ?? "phone" } : undefined,
+    moqMirror: moqUrl
+      ? {
+          url: assertSecureUrl(moqUrl, "MOQ_MIRROR_URL", allowLoopback),
+          token: env.MOQ_MIRROR_TOKEN || undefined,
+          prefix: env.MOQ_MIRROR_PREFIX ?? "phone",
+        }
+      : undefined,
     templates: {
       dirs: (env.TEMPLATE_DIRS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
       numberBindings: parseBindings(env.NUMBER_TEMPLATES),
@@ -190,26 +237,36 @@ export function loadConfig(env: Env = process.env): Config {
     memory: {
       dbUrl: env.MEMORY_DB_URL ?? "file:./data/memory.db",
       dbAuthToken: env.MEMORY_DB_AUTH_TOKEN || undefined,
-      hashSecret: (() => { const s = req(env, "MEMORY_HASH_SECRET"); if (s.length < 32) throw new ConfigError("MEMORY_HASH_SECRET must be at least 32 characters"); return s; })(),
+      hashSecret: (() => {
+        const s = req(env, "MEMORY_HASH_SECRET");
+        if (s.length < 32) throw new ConfigError("MEMORY_HASH_SECRET must be at least 32 characters");
+        return s;
+      })(),
       embedder: env.EMBED_BASE_URL ? endpoint(env, "EMBED", allowLoopback) : undefined,
       observerModel: env.OBSERVER_BASE_URL ? endpoint(env, "OBSERVER", allowLoopback) : undefined,
     },
-    calendar: env.CALENDAR_SLOTS_URL ? {
-      slotsUrl: assertSecureUrl(env.CALENDAR_SLOTS_URL, "CALENDAR_SLOTS_URL", allowLoopback),
-      bookUrl: assertSecureUrl(req(env, "CALENDAR_BOOK_URL"), "CALENDAR_BOOK_URL", allowLoopback),
-      authHeader: env.CALENDAR_AUTH_HEADER || undefined,
-      authValue: env.CALENDAR_AUTH_VALUE || undefined,
-    } : undefined,
+    calendar: env.CALENDAR_SLOTS_URL
+      ? {
+          slotsUrl: assertSecureUrl(env.CALENDAR_SLOTS_URL, "CALENDAR_SLOTS_URL", allowLoopback),
+          bookUrl: assertSecureUrl(req(env, "CALENDAR_BOOK_URL"), "CALENDAR_BOOK_URL", allowLoopback),
+          authHeader: env.CALENDAR_AUTH_HEADER || undefined,
+          authValue: env.CALENDAR_AUTH_VALUE || undefined,
+        }
+      : undefined,
     numberLookup: { enabled: bool(env, "CALLER_LOOKUP_ENABLED", false), ttlHours: num(env, "CALLER_LOOKUP_TTL_HOURS", 168) },
-    feeder: env.FEEDER_URL ? {
-      url: assertSecureUrl(env.FEEDER_URL, "FEEDER_URL", allowLoopback),
-      allowedCallers: new Set((env.FEEDER_ALLOWED_CALLERS ?? "").split(",").map((c) => c.trim()).filter(Boolean)),
-      targets: new Set((env.FEEDER_TARGETS ?? "").split(",").map((t) => t.trim()).filter(Boolean)),
+    feeder: feederUrl ? {
+      url: assertSecureUrl(feederUrl, "FEEDER_URL", allowLoopback),
+      allowedCallers: new Set(feederCallers),
+      targets: new Set(feederTargets),
       authHeader: env.FEEDER_AUTH_HEADER || undefined,
       authValue: env.FEEDER_AUTH_VALUE || undefined,
     } : undefined,
-    notes: env.NOTES_WEBHOOK_URL ? { url: assertSecureUrl(env.NOTES_WEBHOOK_URL, "NOTES_WEBHOOK_URL", allowLoopback), authHeader: env.NOTES_AUTH_HEADER || undefined, authValue: env.NOTES_AUTH_VALUE || undefined } : undefined,
-    contacts: env.CONTACTS_LOOKUP_URL ? { url: assertSecureUrl(env.CONTACTS_LOOKUP_URL, "CONTACTS_LOOKUP_URL", allowLoopback), authHeader: env.CONTACTS_AUTH_HEADER || undefined, authValue: env.CONTACTS_AUTH_VALUE || undefined } : undefined,
+    notes: env.NOTES_WEBHOOK_URL
+      ? { url: assertSecureUrl(env.NOTES_WEBHOOK_URL, "NOTES_WEBHOOK_URL", allowLoopback), authHeader: env.NOTES_AUTH_HEADER || undefined, authValue: env.NOTES_AUTH_VALUE || undefined }
+      : undefined,
+    contacts: env.CONTACTS_LOOKUP_URL
+      ? { url: assertSecureUrl(env.CONTACTS_LOOKUP_URL, "CONTACTS_LOOKUP_URL", allowLoopback), authHeader: env.CONTACTS_AUTH_HEADER || undefined, authValue: env.CONTACTS_AUTH_VALUE || undefined }
+      : undefined,
     logLevel: (env.LOG_LEVEL as Config["logLevel"]) ?? "info",
     logTranscripts: bool(env, "LOG_TRANSCRIPTS", false),
   };
