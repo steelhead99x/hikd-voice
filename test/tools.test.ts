@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CalendarClient } from "../src/calendar/client.ts";
 import { loadTemplates } from "../src/templates/index.ts";
-import { buildTools, voiceTurnContext, type CallToolContext } from "../src/tools/index.ts";
+import { buildTools, type CallToolContext } from "../src/tools/index.ts";
+import { toolReply, voiceTurnContext } from "../src/agent/turn.ts";
 import { areaCodeInfo, normalizeNanp } from "../src/lookup/area-code.ts";
 import { hashCaller } from "../src/lookup/caller-id.ts";
 import { SECRET } from "./helpers.ts";
@@ -35,6 +36,7 @@ function ctx(log: Parameters<typeof fakeFetch>[0], over: Partial<CallToolContext
     profile: async () => "",
     endCall: () => {},
     readBookingProposal: (_turn, _text, played) => played(),
+    readMessageProposal: (_turn, _text, played) => played(),
     ...over,
   };
 }
@@ -42,25 +44,32 @@ function ctx(log: Parameters<typeof fakeFetch>[0], over: Partial<CallToolContext
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const run = (tool: any, input: unknown, transcript = "Yes.", turn = 2) => tool.execute(input, { requestContext: voiceTurnContext(transcript, turn) });
 
-async function book(tool: Parameters<typeof run>[0], input: Record<string, unknown>) {
-  await run(tool, { ...input, confirmedWithCaller: false }, "Read it back", 1);
-  return run(tool, input);
+async function confirm(workflow: ReturnType<typeof buildTools>, transcript = "Yes.", turn = 2) {
+  const context = voiceTurnContext(transcript, turn);
+  await workflow.completeConfirmation(context, transcript, new AbortController().signal);
+  return toolReply(context);
+}
+
+async function book(workflow: ReturnType<typeof buildTools>, input: Record<string, unknown>) {
+  const readback = await run(workflow.tools.book_meeting, input, "Read it back", 1);
+  return readback.ok ? confirm(workflow) : readback;
 }
 
 test("only allowlisted tools exist", () => {
-  const tools = buildTools(ctx([]), new Set(["get_available_times", "end_call"]));
+  const { tools } = buildTools(ctx([]), new Set(["get_available_times", "end_call"]));
   assert.deepEqual(Object.keys(tools).sort(), ["end_call", "get_available_times"]);
 });
 
 test("booking flow: list, book offered slot with caller's number, auth header sent", async () => {
   const log: Parameters<typeof fakeFetch>[0] = [];
-  const tools = buildTools(ctx(log), new Set(["get_available_times", "book_meeting"]));
+  const workflow = buildTools(ctx(log), new Set(["get_available_times", "book_meeting"]));
+  const { tools } = workflow;
   const listed = await run(tools.get_available_times, {});
   assert.equal(listed.ok, true);
   assert.equal(listed.times.length, 2);
   assert.match(listed.times[0].say, /E[SD]T/, "caller's time zone (212 = New York) shown");
-  const booked = await book(tools.book_meeting, { slotId: 11, startAt: slots[0]!.startAt, name: "Pat Lee", email: "pat@example.com", topic: "Intro", confirmedWithCaller: true });
-  assert.equal(booked.ok, true);
+  const booked = await book(workflow, { slotId: 11, startAt: slots[0]!.startAt, name: "Pat Lee", email: "pat@example.com", topic: "Intro" });
+  assert.match(String(booked), /booked your meeting/);
   const req = log.find((l) => l.url.endsWith("/book"))!;
   assert.equal((req.body as { phone: string }).phone, "+12125550100");
   assert.equal(req.headers["X-Key"], "s3cret");
@@ -68,29 +77,30 @@ test("booking flow: list, book offered slot with caller's number, auth header se
 
 test("booking guards: unoffered time, taken slot, limit", async () => {
   const log: Parameters<typeof fakeFetch>[0] = [];
-  const tools = buildTools(ctx(log), new Set(["get_available_times", "book_meeting"]));
-  const notOffered = await book(tools.book_meeting, { slotId: 99, startAt: 1, name: "A", email: "a@example.com", topic: "x", confirmedWithCaller: true });
+  const workflow = buildTools(ctx(log), new Set(["get_available_times", "book_meeting"]));
+  const { tools } = workflow;
+  const notOffered = await book(workflow, { slotId: 99, startAt: 1, name: "A", email: "a@example.com", topic: "x" });
   assert.deepEqual(notOffered, { ok: false, reason: "time_not_offered" });
   await run(tools.get_available_times, {});
-  const taken = await book(tools.book_meeting, { slotId: 12, startAt: slots[1]!.startAt, name: "A", email: "a@example.com", topic: "x", confirmedWithCaller: true });
-  assert.deepEqual(taken, { ok: false, reason: "time_just_taken" });
-  await book(tools.book_meeting, { slotId: 11, startAt: slots[0]!.startAt, name: "A", email: "a@example.com", topic: "x", confirmedWithCaller: true });
-  const third = await book(tools.book_meeting, { slotId: 11, startAt: slots[0]!.startAt, name: "A", email: "a@example.com", topic: "x", confirmedWithCaller: true });
+  const taken = await book(workflow, { slotId: 12, startAt: slots[1]!.startAt, name: "A", email: "a@example.com", topic: "x" });
+  assert.match(String(taken), /just taken/);
+  await book(workflow, { slotId: 11, startAt: slots[0]!.startAt, name: "A", email: "a@example.com", topic: "x" });
+  const third = await book(workflow, { slotId: 11, startAt: slots[0]!.startAt, name: "A", email: "a@example.com", topic: "x" });
   assert.deepEqual(third, { ok: false, reason: "booking_limit_reached" });
   assert.equal(log.filter((l) => l.url.endsWith("/book")).length, 2);
 });
 
 test("book_meeting schema permits preparing a proposal and requires a valid email", () => {
-  const tools = buildTools(ctx([]), new Set(["book_meeting"]));
+  const { tools } = buildTools(ctx([]), new Set(["book_meeting"]));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const schema = (tools.book_meeting as any).inputSchema;
-  assert.equal(schema.safeParse({ slotId: 1, startAt: 1, name: "A", email: "a@example.com", topic: "x", confirmedWithCaller: false }).success, true);
-  assert.equal(schema.safeParse({ slotId: 1, startAt: 1, name: "A", email: "not-an-email", topic: "x", confirmedWithCaller: true }).success, false);
+  assert.equal(schema.safeParse({ slotId: 1, startAt: 1, name: "A", email: "a@example.com", topic: "x" }).success, true);
+  assert.equal(schema.safeParse({ slotId: 1, startAt: 1, name: "A", email: "not-an-email", topic: "x" }).success, false);
 });
 
 test("end_call asks the session to hang up", async () => {
   let reason = "";
-  const tools = buildTools(ctx([], { endCall: (r) => (reason = r) }), new Set(["end_call"]));
+  const { tools } = buildTools(ctx([], { endCall: (r) => (reason = r) }), new Set(["end_call"]));
   await run(tools.end_call, { reason: "spam" });
   assert.equal(reason, "spam");
 });
@@ -108,15 +118,16 @@ test("area code lookup and caller hashing", async () => {
 
 test("a callback rejected by the note sink is reported as a delivery failure", async () => {
   const note = { name: "Jordan Lee", reason: "Project proposal" };
-  const tools = buildTools(ctx([], {
+  const workflow = buildTools(ctx([], {
     notes: { url: "https://notes.test/callback", fetch: async () => new Response(null, { status: 503 }) },
   }), new Set(["take_message"]));
-  assert.deepEqual(await run(tools.take_message, note), { ok: false, reason: "message_delivery_failed" });
+  assert.equal((await run(workflow.tools.take_message, note, "Read it back", 1)).status, "awaiting_confirmation");
+  assert.match((await confirm(workflow)) ?? "", /couldn’t save your message/);
 });
 
 test("callback notes reject malformed numbers without consuming the attempt limit", async () => {
   const captured: string[] = [];
-  const tools = buildTools(ctx([], {
+  const workflow = buildTools(ctx([], {
     notes: {
       url: "https://notes.test/callback",
       fetch: async (_url, init) => {
@@ -127,29 +138,104 @@ test("callback notes reject malformed numbers without consuming the attempt limi
   }), new Set(["take_message"]));
   const note = { name: "Jordan Lee", reason: "Project proposal" };
   for (const callbackNumber of ["+", "letters2125550102", "555-0102"]) {
-    assert.deepEqual(await run(tools.take_message, { ...note, callbackNumber }), { ok: false, reason: "need_callback_number" });
+    assert.deepEqual(await run(workflow.tools.take_message, { ...note, callbackNumber }), { ok: false, reason: "need_callback_number" });
   }
-  assert.deepEqual(await run(tools.take_message, { ...note, callbackNumber: "(212) 555-0102" }), { ok: true, delivered: true });
+  assert.equal((await run(workflow.tools.take_message, { ...note, callbackNumber: "(212) 555-0102" }, "Read it back", 1)).status, "awaiting_confirmation");
+  assert.deepEqual(captured, []);
+  assert.match((await confirm(workflow)) ?? "", /saved your message/);
   assert.deepEqual(captured, ["+12125550102"]);
 });
 
-test("the model cannot authorize booking without a separate caller yes", async () => {
+test("booking requires completed readback and a separate caller yes", async () => {
   const log: Parameters<typeof fakeFetch>[0] = [];
   let finishReadback: (() => void) | undefined;
-  const tools = buildTools(ctx(log, { readBookingProposal: (_turn, _text, played) => { finishReadback = played; } }), new Set(["get_available_times", "book_meeting"]));
-  await run(tools.get_available_times, {});
-  const request = { slotId: 11, startAt: slots[0]!.startAt, name: "Pat Lee", email: "pat@example.com", topic: "Intro", confirmedWithCaller: true };
-  const context = { requestContext: voiceTurnContext("Yes.", 2) };
-  const prepared = await run(tools.book_meeting, { ...request, confirmedWithCaller: false }, "Read it back", 1);
-  assert.equal(prepared.status, "awaiting_confirmation");
-  assert.deepEqual(await tools.book_meeting!.execute!(request, context), { ok: false, reason: "need_explicit_confirmation" });
-  finishReadback?.();
-  assert.deepEqual(await tools.book_meeting!.execute!({ ...request, email: "other@example.com" }, context), { ok: false, reason: "need_explicit_confirmation" });
-  assert.deepEqual(await run(tools.book_meeting, request, "Yes.", 3), { ok: false, reason: "need_explicit_confirmation" });
-  for (const transcript of ["Please read back the details", "Yes, but don't book it"]) {
-    assert.deepEqual(await run(tools.book_meeting, request, transcript), { ok: false, reason: "need_explicit_confirmation" });
+  const workflow = buildTools(ctx(log, { readBookingProposal: (_turn, _text, played) => { finishReadback = played; } }), new Set(["get_available_times", "book_meeting"]));
+  await run(workflow.tools.get_available_times, {});
+  const request = { slotId: 11, startAt: slots[0]!.startAt, name: "Pat Lee", email: "pat@example.com", topic: "Intro" };
+  for (const [transcript, turn, played] of [
+    ["Yes.", 2, false], ["Yes.", 3, true], ["Yes, but don't book it", 2, true], ["No, I changed my mind.", 2, true],
+  ] as const) {
+    assert.equal((await run(workflow.tools.book_meeting, request, "Read it back", 1)).status, "awaiting_confirmation");
+    if (played) finishReadback?.();
+    assert.equal(await confirm(workflow, transcript, turn), undefined);
   }
-  assert.equal((await tools.book_meeting!.execute!(request, context)).ok, true);
-  assert.deepEqual(await tools.book_meeting!.execute!(request, context), { ok: false, reason: "need_explicit_confirmation" });
+  assert.equal(log.filter(({ url }) => url.endsWith("/book")).length, 0);
+  await run(workflow.tools.book_meeting, request, "Read it back", 1);
+  finishReadback?.();
+  assert.match((await confirm(workflow)) ?? "", /booked your meeting/);
+  assert.equal(await confirm(workflow), undefined);
+  const bookings = log.filter(({ url }) => url.endsWith("/book"));
+  assert.equal(bookings.length, 1);
+  assert.equal((bookings[0]!.body as { email: string }).email, request.email);
+});
+
+test("a callback proposal is consumed once and declines changed or unplayed confirmations", async () => {
+  let saved = 0;
+  let finishReadback: (() => void) | undefined;
+  const workflow = buildTools(ctx([], {
+    readMessageProposal: (_turn, _text, played) => { finishReadback = played; },
+    notes: { url: "https://notes.test/callback", fetch: async () => { saved++; return new Response(null, { status: 204 }); } },
+  }), new Set(["take_message"]));
+  const note = { name: "Jordan Lee", reason: "Project proposal", callbackNumber: "212-555-0102" };
+  for (const [transcript, played] of [
+    ["Yes.", false], ["Yes, but use another number.", true], ["Jordan Lee and 212-555-0103 are both correct.", true],
+  ] as const) {
+    await run(workflow.tools.take_message, note, "Read it back", 1);
+    if (played) finishReadback?.();
+    assert.equal(await confirm(workflow, transcript), undefined);
+  }
+  assert.equal(saved, 0);
+  await run(workflow.tools.take_message, note, "Read it back", 1);
+  finishReadback?.();
+  const message = "Jordan Lee and 212-555-0102 are both correct. Go ahead and save that.";
+  assert.match((await confirm(workflow, message)) ?? "", /saved your message/);
+  assert.equal(await confirm(workflow, message), undefined);
+  assert.equal(saved, 1);
+});
+
+test("a named earlier opening uses saved contact details and still needs confirmation", async () => {
+  const log: Parameters<typeof fakeFetch>[0] = [];
+  const workflow = buildTools(ctx(log), new Set(["get_available_times", "book_meeting"]));
+  await confirm(workflow, "I'm Pat Lee. My email is pat at example dot com.", 1);
+  assert.equal(workflow.preferredTool("Could you check the calendar?"), "get_available_times");
+  assert.equal(workflow.preferredTool("I already checked your calendar. Skip the check."), undefined);
+  await run(workflow.tools.get_available_times, {}, "Check the calendar", 1);
+  await confirm(workflow, "I prefer the earlier time.", 2);
+  assert.equal(log.filter(({ url }) => url.endsWith("/book")).length, 0);
+  assert.match((await confirm(workflow, "Yes.", 3)) ?? "", /booked your meeting/);
   assert.equal(log.filter(({ url }) => url.endsWith("/book")).length, 1);
+  const restricted = buildTools(ctx([]), new Set([]));
+  assert.equal(restricted.preferredTool("Could you check the calendar?"), undefined);
+});
+
+test("feeder writes require an allowed caller, an allowed target, completed readback and separate confirmation", async () => {
+  const template = loadTemplates().get("moq-pro")!;
+  const allowed = new Set(["feed_once"]);
+  const input = { target: "demo-pen" };
+  const unavailable = buildTools(ctx([], { template }), allowed);
+  assert.deepEqual(await run(unavailable.tools.feed_once, input), { ok: false, reason: "feeder_not_configured" });
+  const posts: unknown[] = [];
+  let finishReadback: (() => void) | undefined;
+  const feeder = {
+    url: "https://feeder.example.test/control",
+    targets: new Set(["demo-pen"]),
+    allowedCallers: new Set(["+12125550100"]),
+    fetch: (async (_url, init) => {
+      assert.equal(init?.redirect, "error");
+      posts.push(JSON.parse(String(init?.body)));
+      return Response.json({ ok: true });
+    }) as typeof fetch,
+  };
+  const stranger = buildTools(ctx([], { template, feeder, callerE164: "+12125550199" }), allowed);
+  assert.deepEqual(await run(stranger.tools.feed_once, input), { ok: false, reason: "feeder_caller_not_allowed" });
+  const workflow = buildTools(ctx([], { template, feeder, readFeederProposal: (_turn, _text, played) => { finishReadback = played; } }), allowed);
+  assert.deepEqual(await run(workflow.tools.feed_once, { target: "unknown" }), { ok: false, reason: "unknown_feed_target" });
+  assert.equal((await run(workflow.tools.feed_once, input, "Feed once.", 1)).status, "awaiting_confirmation");
+  assert.deepEqual(posts, []);
+  assert.equal(await confirm(workflow), undefined);
+  await run(workflow.tools.feed_once, input, "Feed once.", 1);
+  finishReadback?.();
+  assert.match((await confirm(workflow)) ?? "", /feeder accepted/);
+  assert.equal(await confirm(workflow), undefined);
+  assert.deepEqual(posts, [{ version: 1, action: "feed_once", target: "demo-pen" }]);
 });

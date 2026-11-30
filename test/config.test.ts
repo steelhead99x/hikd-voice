@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { llmProviderOptions } from "../src/agent/index.ts";
 import { loadConfig } from "../src/config.ts";
 import { baseEnv } from "./helpers.ts";
 
@@ -7,6 +8,10 @@ test("config accepts a valid env", () => {
   const c = loadConfig(baseEnv({ ALLOWED_NUMBERS: "+15550001111", NUMBER_TEMPLATES: "+15550001111=job-assistant" }));
   assert.equal(c.templates.numberBindings.get("+15550001111"), "job-assistant");
   assert.equal(c.llm.provider, "openai-compatible");
+  assert.equal(llmProviderOptions(c), undefined);
+  assert.deepEqual(llmProviderOptions(loadConfig(baseEnv({ LLM_REASONING_EFFORT: "low" }))), {
+    openaiCompatible: { reasoningEffort: "low" },
+  });
   assert.equal(c.stt.sampleRate, 16000);
   assert.equal(loadConfig(baseEnv({ STT_SAMPLE_RATE: "8000" })).stt.sampleRate, 8000);
 });
@@ -20,6 +25,7 @@ test("config rejects insecure or weak settings", () => {
   assert.throws(() => loadConfig(baseEnv({ CALENDAR_SLOTS_URL: "http://cal.example.test/slots", CALENDAR_BOOK_URL: "https://cal.example.test/book" })));
   assert.throws(() => loadConfig(baseEnv({ CF_ACCESS_CLIENT_ID: "only-id" })), /CF_ACCESS/);
   assert.throws(() => loadConfig(baseEnv({ NUMBER_TEMPLATES: "bad" })), /NUMBER_TEMPLATES/);
+  assert.throws(() => loadConfig(baseEnv({ LLM_REASONING_EFFORT: "unsupported" })), /LLM_REASONING_EFFORT/);
   assert.throws(() => loadConfig(baseEnv({ STT_SAMPLE_RATE: "44100" })), /STT_SAMPLE_RATE/);
   assert.throws(() => loadConfig(baseEnv({ TELNYX_API_BASE: "http://telnyx.example.test/v2" })), /TELNYX_API_BASE/);
 });

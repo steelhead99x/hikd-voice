@@ -204,17 +204,20 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     ];
     const vars = { agentName, ownerName: t.ownerName, maxTurnWords: String(t.maxTurnWords) };
     let session: CallSession | undefined;
-    const tools = buildTools(
+    const { tools, completeConfirmation, preferredTool } = buildTools(
       {
         template: t,
         callerE164: caller,
         callerKey: resource,
         calendar,
         numberLookup,
+        feeder: cfg.feeder ? { ...cfg.feeder, fetch: opts.fetch } : undefined,
         notes: cfg.notes ? { ...cfg.notes, fetch: opts.fetch } : undefined,
         profile: async () => ctxLines.join("\n"),
         endCall: () => session?.requestHangup(),
-        readBookingProposal: (turn, text, onPlayed) => session?.queueBookingReadback(turn, text, onPlayed),
+        readBookingProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
+        readFeederProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
+        readMessageProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
       },
       cfg.allowedTools,
     );
@@ -236,6 +239,8 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       codec,
       voice,
       agent,
+      completeConfirmation,
+      preferredTool,
       memory: { thread, resource, options: memoryOptions(t.memory, cfg) },
       providerOptions: llmProviderOptions(cfg),
       speaker: voiceName,

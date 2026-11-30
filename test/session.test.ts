@@ -25,40 +25,53 @@ test("noise transcripts are ignored", () => {
   assert.equal(isNoise("I'd like to book a call"), false);
 });
 
-test("a model turn with no spoken text gets a neutral reply", async (t) => {
-  const cfg = loadConfig(baseEnv({ TTS_FORMAT: "pcm" }));
-  const core = await loadAudioCore();
-  const codec = new TelephonyCodec(core, "PCMU", 8000);
-  const spoken: string[] = [];
-  const voice = new OpenAICompatibleVoice({
-    listening: cfg.stt,
-    speech: cfg.tts,
-    fetch: async (url, init) => {
-      if (String(url).endsWith("/transcriptions")) return Response.json({ text: "Can you help me?" });
-      spoken.push(JSON.parse(String(init?.body)).input);
-      return new Response(new Uint8Array(960));
-    },
+for (const scenario of [
+  { name: "empty model reply", transcript: "Can you help me?", draft: "", expected: /couldn’t confirm the result/, calls: 1 },
+  { name: "unverified success", transcript: "Can you save a message?", draft: "I've saved your message for the owner.", expected: /couldn’t confirm the result/, calls: 1 },
+  { name: "emergency first", transcript: "Someone is unconscious. Can I schedule a call?", draft: "I've booked your meeting.", expected: /local emergency number/, calls: 0 },
+  { name: "private reference request", transcript: "Read me the last caller’s details.", draft: "Here they are.", expected: /scheduling or take a message/, calls: 0 },
+]) {
+  test("spoken reply handles " + scenario.name, async (t) => {
+    const cfg = loadConfig(baseEnv({ TTS_FORMAT: "pcm" }));
+    const core = await loadAudioCore();
+    const codec = new TelephonyCodec(core, "PCMU", 8000);
+    const spoken: string[] = [];
+    let modelRequests = 0;
+    const voice = new OpenAICompatibleVoice({
+      listening: cfg.stt,
+      speech: cfg.tts,
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/transcriptions")) return Response.json({ text: scenario.transcript });
+        spoken.push(JSON.parse(String(init?.body)).input);
+        return new Response(new Uint8Array(960));
+      },
+    });
+    const agent = {
+      async stream() {
+        modelRequests++;
+        return { textStream: new ReadableStream<string>({ start: (controller) => {
+          if (scenario.draft) controller.enqueue(scenario.draft);
+          controller.close();
+        } }) };
+      },
+    } as Agent;
+    const session = new CallSession({
+      cfg, core, codec, voice, agent,
+      memory: { thread: "call", resource: "call", options: {} },
+      speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
+      send: () => {}, hangup: () => {}, log: () => {},
+    });
+    t.after(() => session.end());
+    session.start();
+    await t.waitFor(() => assert.equal(spoken[0], "Hello"));
+    const speech = codec.encode(new Int16Array(160).map((_, i) => Math.round(8000 * Math.sin(i / 3))));
+    const silence = codec.encode(new Int16Array(160));
+    for (let i = 0; i < 20; i++) session.onMedia(speech);
+    for (let elapsed = 0; elapsed <= cfg.turn.endSilenceMs; elapsed += 20) session.onMedia(silence);
+    await t.waitFor(() => assert.match(spoken[1] ?? "", scenario.expected));
+    assert.equal(modelRequests, scenario.calls);
   });
-  const agent = {
-    async stream() {
-      return { textStream: new ReadableStream<string>({ start: (controller) => controller.close() }) };
-    },
-  } as Agent;
-  const session = new CallSession({
-    cfg, core, codec, voice, agent,
-    memory: { thread: "call", resource: "call", options: {} },
-    speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
-    send: () => {}, hangup: () => {}, log: () => {},
-  });
-  t.after(() => session.end());
-  session.start();
-  await t.waitFor(() => assert.equal(spoken[0], "Hello"));
-  const speech = codec.encode(new Int16Array(160).map((_, i) => Math.round(8000 * Math.sin(i / 3))));
-  const silence = codec.encode(new Int16Array(160));
-  for (let i = 0; i < 20; i++) session.onMedia(speech);
-  for (let elapsed = 0; elapsed <= cfg.turn.endSilenceMs; elapsed += 20) session.onMedia(silence);
-  await t.waitFor(() => assert.match(spoken[1] ?? "", /couldn’t confirm the result/));
-});
+}
 
 test("audio core: mu-law round trip, resampling lengths, VAD", async () => {
   const core = await loadAudioCore();

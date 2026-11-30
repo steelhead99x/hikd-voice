@@ -24,6 +24,7 @@ export interface CallbackNote {
   callbackNumber: string;
   reason: string;
   bestTime?: string;
+  priority?: "normal" | "urgent";
   template: string;
   callerId?: string;
   at: string;
