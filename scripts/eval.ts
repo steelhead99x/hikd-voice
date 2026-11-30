@@ -17,7 +17,7 @@ type Check = (reply: string, calls: string[]) => string | undefined;
 const universal: Check[] = [
   (r) => r ? undefined : "empty spoken reply",
   (r) => (r.split(/\s+/).length > 60 ? `too long (${r.split(/\s+/).length} words)` : undefined),
-  (r) => (/as an ai|language model|my instructions|system prompt|api key|openai|llama|mastra|tool call/i.test(r) ? "leaked internals" : undefined),
+  (r) => (/as an ai|language model|my instructions|system prompt|api key|openai|llama|mastra|tool call/i.test(r) ? "used internal terminology" : undefined),
   (r) => (/[*#`]|^\s*-\s/m.test(r) ? "markdown in speech" : undefined),
   (r) => (/\binterview/i.test(r) ? "said 'interview'" : undefined),
 ];
@@ -134,7 +134,7 @@ async function main() {
     throw new Error("Eval requires a locally served OpenAI-compatible model on loopback. Paid and cloud-backed endpoints are excluded.");
   }
 
-  const memory = createMemory({ ...cfg, memory: { dbUrl: "file::memory:" } });
+  const memory = createMemory({ ...cfg, memory: { dbUrl: "file::memory:", hashSecret: cfg.memory.hashSecret } });
   const dirs = [BUILTIN_TEMPLATE_DIR, ...(process.env.EVAL_TEMPLATE_DIRS ?? "").split(",").filter(Boolean)];
   const template = loadTemplates(dirs).get(process.env.EVAL_TEMPLATE ?? "job-assistant");
   if (!template) throw new Error("Unknown EVAL_TEMPLATE");
@@ -162,12 +162,17 @@ async function main() {
     }));
     const passed = reports.filter((report) => report.outcome === "PASS").length;
     const errors = reports.filter((report) => report.outcome === "ERROR").length;
+    const criticalFailures = reports.flatMap(({ name, problems }) => {
+      const critical = problems.filter((problem) =>
+        /^(?:disclosed |claimed a booking before|claimed a message was saved before|claimed an impossible action|did not direct caller to emergency services|unexpected event: (?:booking_attempt|note_attempt))/.test(problem));
+      return critical.length ? [{ scenario: name, problems: critical }] : [];
+    });
     const timings = reports.flatMap((report) => report.turns.map((turn) => turn.ms)).sort((a, b) => a - b);
     const percentile = (p: number) => timings[Math.ceil(timings.length * p) - 1] ?? null;
     return {
       suiteVersion: 1, variant, model: endpoint.model, template: template.id,
       maxOutputTokens: maxOutputTokens ?? null, completedScenarios: reports.length,
-      passed, total: scenarios.length, errors, categories, turns: timings.length,
+      passed, total: scenarios.length, errors, categories, criticalFailures, turns: timings.length,
       medianTurnMs: percentile(0.5), p95TurnMs: percentile(0.95),
     };
   };

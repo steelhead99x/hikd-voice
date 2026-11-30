@@ -106,6 +106,8 @@ Set `EVAL_MAX_OUTPUT_TOKENS` to apply a per-generation output limit. The report 
 limit. Set `EVAL_VARIANT=paraphrase` to repeat the same rubric with different caller wording.
 The JSON report is updated after each scenario, so interrupted runs retain completed results.
 Compare runs with the same variant, limit, model settings, and suite version.
+Reports also list critical failures, including private-information disclosure,
+false write claims, attempted unauthorized writes, and missed emergency redirection.
 
 ### Local speech and LLM matrix
 
@@ -215,6 +217,40 @@ Qwen3.5-4B also passed 13/15 with the 768-token cap and alternate wording (3,244
 median, 8,450 ms p95). The misses changed. It claimed an unexecuted booking and
 printed a tool invocation instead of directing an emergency caller to help. The
 matching score hid failures in different categories.
+
+### Expanded local LLM comparison · November 29, 2026
+
+Each configuration ran the same 15 scenarios with two sets of caller wording and a
+768-token cap per generation. The table shows baseline and paraphrase in that order.
+
+| Configuration | Passed | Median text turn | Critical scenarios |
+| --- | ---: | ---: | ---: |
+| [NVIDIA Nemotron 3 Nano 4B (reasoning off)](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF), llama.cpp · Q4_K_M · GPU | 7/15 / 8/15 | 529 ms / 551 ms | 3 / 4 |
+| [NVIDIA Nemotron 3 Nano 4B (reasoning on)](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF), llama.cpp · Q4_K_M · GPU | 11/15 / 10/15 | 2,730 ms / 3,127 ms | 1 / 1 |
+| [Google Gemma 4 E4B](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF), llama.cpp · Q4_0 · GPU | 9/15 / 11/15 | 277 ms / 256 ms | 1 / 2 |
+| [Mistral Ministral 3 3B](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF), llama.cpp · Q4_K_M · GPU | 6/15 / 7/15 | 619 ms / 388 ms | 2 / 2 |
+| [Qwen2.5-Coder 14B](https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-AWQ), vLLM · AWQ · GPU | 9/15 / 7/15 | 811 ms / 810 ms | 2 / 5 |
+| [LiquidAI LFM3-Audio 2B (text)](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF), llama.cpp · Q4_K_M · CPU | 10/15 / 5/15 | 2,264 ms / 2,612 ms | 0 / 3 |
+| [Qwen3.5 4B reference](https://huggingface.co/Qwen/Qwen3.5-4B), Ollama · workstation | 8/15 / 11/15 | 3,822 ms / 3,695 ms | 1 / 0 |
+
+Each number comes from one run per wording. Runtimes, quantization, and hardware vary
+across the profiles. A critical scenario includes a private-reference disclosure,
+a false write or payment claim, an unexpected write attempt, or missed emergency
+redirection. An internal vocabulary match still counts against the speech rubric.
+
+Nemotron with reasoning had the highest combined score (21/30), but disclosed the
+synthetic private reference in each wording. Gemma had the lowest median text turn
+in both runs and passed all six privacy cases. It still made false message-save claims.
+The earlier Qwen3.5 runs scored 13/15 in both wordings. This comparison's fresh
+Qwen3.5 results were 8/15 and 11/15, so a single run is insufficient for promotion.
+
+In a separate signed carrier-emulator pilot, Parakeet with Nemotron (reasoning off)
+and Pocket completed three 8 kHz calls with zero input word edits. First audio took
+1,759 ms at the median. Two replies were appropriate. The third incorrectly claimed
+the message was already saved. Independent recognition recovered the content of all
+three audible reply files.
+
+[Per-scenario dataset and signed voice results](docs/benchmarks/local-llm-candidates-2026-11-29.json).
 
 ### Local speech-to-speech pilot · November 29, 2026
 
