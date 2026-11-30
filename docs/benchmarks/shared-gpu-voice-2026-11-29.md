@@ -25,12 +25,12 @@ The older scripts could count a greeting-only call as a pass and timed from the 
 
 ## Encrypted relay stress check
 
-Eight simulated caller WebSockets on a dedicated gaming-001 loopback edge with an isolated MoQ relay and the real model endpoints. This test required an audible greeting and an audible reply, with decoded PCMU audio at the caller. Carrier API commands were disabled. The existing public staging deployment did not run this candidate.
+Two runs of eight simultaneous simulated caller WebSockets on a dedicated gaming-001 loopback edge with an isolated MoQ relay and the real model endpoints. Both runs required an audible greeting and an audible reply, with decoded PCMU audio at the caller. Carrier API commands were disabled. The second run used the final code, including the redundant PCMU encoding removal.
 
-| Assistant | Audible replies | Greeting p50 | Reply p50 | Reply max |
+| Assistant | Audible replies | Greeting p50, run 1 / 2 | Reply p50, run 1 / 2 | Reply max, run 1 / 2 |
 | --- | ---: | ---: | ---: | ---: |
-| Mastra | 4/4 | 599 ms | 1,376 ms | 1,423 ms |
-| Pipecat sidecar | 4/4 | 635 ms | 1,048 ms | 1,060 ms |
+| Mastra | 8/8 | 599 / 762 ms | 1,376 / 1,056 ms | 1,423 / 1,101 ms |
+| Pipecat sidecar | 8/8 | 635 / 843 ms | 1,048 / 827 ms | 1,060 / 854 ms |
 
 The relay reply timer starts at the end of fixture playback. Keep these values with the isolated relay result. WAN and carrier latency require a separate run.
 
