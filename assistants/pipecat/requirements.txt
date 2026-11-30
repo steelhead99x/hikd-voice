@@ -1,2 +1,3 @@
 # The Python speech frontend talks to the shared call core over a loopback WebSocket.
 websockets>=12.0
+audioop-lts; python_version >= "3.13"

@@ -14,7 +14,11 @@ import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
 const rate = 8_000;
 const frameSize = 160;
 const silence = new Int16Array(frameSize);
-const maxWaitMs = 15_000;
+const maxWaitMs = Number(process.env.BENCH_WAIT_MS ?? 15_000);
+const quietMs = Number(process.env.BENCH_QUIET_MS ?? 520);
+if (!Number.isSafeInteger(maxWaitMs) || !Number.isSafeInteger(quietMs) || quietMs < 200 || maxWaitMs <= quietMs) {
+  throw new Error("BENCH_WAIT_MS must exceed BENCH_QUIET_MS (at least 200 ms)");
+}
 const core = await loadAudioCore();
 const cfg = loadConfig({ ...process.env, TELNYX_STREAM_CODEC: "PCMU" });
 const voice = new OpenAICompatibleVoice({ listening: cfg.stt, speech: cfg.tts });
@@ -26,10 +30,19 @@ function audible(pcm: Int16Array) {
   return pcm.reduce((sum, sample) => sum + sample * sample, 0) > pcm.length * 225 ** 2;
 }
 
+function resample(input: Int16Array, from: number, to: number) {
+  const chain = createChain(core, from, to);
+  try {
+    return chain.process(input);
+  } finally {
+    chain.free();
+  }
+}
+
 function speech(path: string) {
   const wav = decodeWav(readFileSync(path));
   const input = downmix(wav.pcm, wav.channels);
-  const resampled = createChain(core, wav.sampleRate, rate).process(input);
+  const resampled = resample(input, wav.sampleRate, rate);
   let end = Math.floor(resampled.length / frameSize) * frameSize;
   while (end >= frameSize && !audible(resampled.subarray(end - frameSize, end))) end -= frameSize;
   if (end < frameSize) throw new Error("WAV fixture has no speech");
@@ -41,7 +54,10 @@ const openQuestion = process.env.BENCH_OPEN_WAV;
 if (openQuestion) inputs.push(speech(openQuestion));
 const modelQuestion = process.env.BENCH_MODEL_WAV;
 if (modelQuestion) inputs.push(speech(modelQuestion));
-const plans = [1, 4];
+const plans = (process.env.BENCH_CONCURRENCY ?? "1,4").split(",").map(Number);
+if (plans.some(n => !Number.isSafeInteger(n) || n < 1 || n > 32)) {
+  throw new Error("BENCH_CONCURRENCY must be a list of integers between 1 and 32");
+}
 const frameworks = ["mastra", "pipecat"] as const;
 type Framework = typeof frameworks[number];
 
@@ -73,7 +89,7 @@ async function waitForSpeech(get: () => Capture) {
   const expires = performance.now() + maxWaitMs;
   while (performance.now() < expires) {
     const captured = get();
-    if (captured.last !== undefined && performance.now() - captured.last > 520) return captured;
+    if (captured.last !== undefined && performance.now() - captured.last > quietMs) return captured;
     await sleep(20);
   }
   throw new Error("Timed out waiting for completed audible speech");
@@ -153,7 +169,8 @@ for (const n of plans) {
       const pcm = textPcm(clip);
       writeFileSync(join(resultDir, row.label + "-" + index + ".wav"), encodeWav(pcm, rate), { mode: 0o600 });
       let text: string;
-      try { text = await voice.transcribePcm(pcm, rate); }
+      const sampleRate = cfg.stt.sampleRate ?? rate;
+      try { text = await voice.transcribePcm(resample(pcm, rate, sampleRate), sampleRate); }
       catch { text = ""; }
       const rule = assertions[index]!;
       const passed = rule.expected.test(text) && (index !== 2 ||

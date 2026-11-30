@@ -121,7 +121,7 @@ test("area code lookup and caller hashing", async () => {
 });
 
 test("a callback rejected by the note sink is reported as a delivery failure", async () => {
-  const note = { name: "Jordan Lee", reason: "Project proposal" };
+  const note = { name: "Jordan Lee", callbackNumber: "212-555-0102", reason: "Project proposal" };
   const workflow = buildTools(ctx([], {
     notes: { url: "https://notes.test/callback", fetch: async () => new Response(null, { status: 422 }) },
   }), new Set(["take_message"]));
@@ -141,12 +141,32 @@ test("callback notes reject malformed numbers without consuming the attempt limi
     },
   }), new Set(["take_message"]));
   const note = { name: "Jordan Lee", reason: "Project proposal" };
+  assert.deepEqual(await run(workflow.tools.take_message, note), { ok: false, reason: "need_callback_number" });
+  assert.match((await confirm(workflow, "Please leave a message. The number I'm calling from is shared.")) ?? "", /May I have your name/);
   for (const callbackNumber of ["+", "letters2125550102", "555-0102"]) {
     assert.deepEqual(await run(workflow.tools.take_message, { ...note, callbackNumber }), { ok: false, reason: "need_callback_number" });
   }
   assert.equal((await run(workflow.tools.take_message, { ...note, callbackNumber: "(212) 555-0102" }, "Read it back", 1)).status, "awaiting_confirmation");
   assert.deepEqual(captured, []);
   assert.match((await confirm(workflow)) ?? "", /saved your message/);
+  assert.deepEqual(captured, ["+12125550102"]);
+});
+
+test("an interrupted callback request keeps the announced name and asks for the missing number", async () => {
+  const screening = createScreening([]);
+  screening.recordName("Jordan Lee");
+  const captured: string[] = [];
+  const workflow = buildTools(ctx([], {
+    screening,
+    notes: { url: "https://notes.test/callback", fetch: async (_url, init) => {
+      captured.push(JSON.parse(String(init?.body)).callbackNumber);
+      return new Response(null, { status: 204 });
+    } },
+  }), new Set(["take_message"]));
+  assert.match((await confirm(workflow, "Please call me about an urgent outage.", 1)) ?? "", /What number/);
+  await confirm(workflow, "2 1 2, 5 5 5, 0 1 0 2.", 2);
+  assert.deepEqual(captured, []);
+  assert.match((await confirm(workflow, "Yeah.", 3)) ?? "", /saved your message/);
   assert.deepEqual(captured, ["+12125550102"]);
 });
 
@@ -186,7 +206,9 @@ test("a callback proposal is consumed once and declines changed or unplayed conf
   ] as const) {
     await run(workflow.tools.take_message, note, "Read it back", 1);
     if (played) finishReadback?.();
-    assert.equal(await confirm(workflow, transcript), undefined);
+    const reply = await confirm(workflow, transcript);
+    if (transcript === "Yes, but use another number.") assert.match(reply ?? "", /What number/);
+    else assert.equal(reply, undefined);
   }
   assert.equal(saved, 0);
   await run(workflow.tools.take_message, note, "Read it back", 1);
@@ -280,6 +302,7 @@ test("Night Operator submits urgent notes and reports a dropped reply as uncerta
   const template = loadTemplates().get("night-operator")!;
   const workflow = buildTools(ctx([], { template, notes: { url } }), new Set(["take_message"]));
   const note = { name: "Jordan Lee", reason: "Please call about the service outage", priority: "urgent" };
+  await confirm(workflow, "Use the number I'm calling from.", 1);
   await run(workflow.tools.take_message, note, "Read it back", 1);
   assert.equal(received.length, 0);
   assert.match((await confirm(workflow)) ?? "", /saved your message/);
@@ -384,6 +407,7 @@ test("calendar and feeder requests offer intake when their backends are absent",
   assert.match((await confirm(calendar, "Can you check the calendar?")) ?? "", /calendar is unavailable.*leave a message/);
   const ranch = buildTools(ctx([], { template: loadTemplates().get("moq-pro")! }), new Set(["feed_once", "take_message"]));
   assert.match((await confirm(ranch, "Please feed the demo pen once.")) ?? "", /feeder is unavailable.*leave a message/);
+  assert.match((await confirm(ranch, "Can you check whether the yard camera is available?")) ?? "", /can’t check the yard camera.*leave a message/);
 });
 
 
