@@ -179,11 +179,20 @@ capability run against mock calendar and callback sinks.
 For standalone Parakeet, Zipformer, Kokoro, and Pocket TTS, start the optional
 benchmark adapter with an isolated installation of `sherpa-onnx-node@2.0.3`.
 Place the Parakeet INT8 and Kokoro multilingual 1.0 exports under their archive
-directory names and the English June 26 Zipformer INT8 files under `zipformer/`.
-Forward or start Pocket TTS on loopback and give the adapter its `/tts` URL.
+directory names. For Zipformer, put the English June 26 INT8 files under
+`zipformer/`.
+For Pocket TTS, forward or start it on loopback and give the adapter its `/tts` URL.
+Omit the URL for the Parakeet and Kokoro baseline. The transcription endpoint
+accepts both 8 kHz and 16 kHz PCM WAV, including the phone service default of 16 kHz.
+Use `STT_MODEL=parakeet`, `TTS_MODEL=kokoro`, and `TTS_FORMAT=pcm` with the
+loopback adapter. Enable `ALLOW_INSECURE_LOOPBACK=true` for HTTP loopback endpoints.
+In the local compatibility check, Parakeet made 5 word edits at 8 kHz and 0 at
+16 kHz across three synthetic prompts with 30 reference words per rate. These
+were separately generated inputs. Resampling phone audio to 16 kHz for the
+recognizer does not restore information lost on the 8 kHz call leg.
 
 ```bash
-node --import tsx scripts/bench-speech-sidecar.ts +  /path/to/model-dir /path/to/isolated-npm-prefix 38108 http://127.0.0.1:38106/tts
+node --import tsx scripts/bench-speech-sidecar.ts /path/to/model-dir /path/to/isolated-npm-prefix 38108 http://127.0.0.1:38106/tts
 ```
 
 Zipformer decodes buffered 40 ms frames in this adapter. The matrix does not

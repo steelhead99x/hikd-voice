@@ -6,12 +6,12 @@ import { resolve } from "node:path";
 import { decodeWav, downmix } from "../src/audio/wav.ts";
 
 const [modelDirectory, dependencyDirectory, port = "38108", pocketEndpoint] = process.argv.slice(2);
-if (!modelDirectory || !dependencyDirectory || !pocketEndpoint) {
-  throw new Error("Usage: node --import tsx scripts/bench-speech-sidecar.ts MODEL_DIR NODE_PACKAGE_DIR PORT POCKET_URL");
+if (!modelDirectory || !dependencyDirectory) {
+  throw new Error("Usage: node --import tsx scripts/bench-speech-sidecar.ts MODEL_DIR NODE_PACKAGE_DIR [PORT] [POCKET_URL]");
 }
-const pocket = new URL(pocketEndpoint);
-if (pocket.protocol !== "http:" || pocket.hostname !== "127.0.0.1" || pocket.pathname !== "/tts" ||
-    pocket.username || pocket.password || pocket.search || pocket.hash) throw new Error("Pocket TTS must use a local /tts endpoint");
+const pocket = pocketEndpoint ? new URL(pocketEndpoint) : undefined;
+if (pocket && (pocket.protocol !== "http:" || pocket.hostname !== "127.0.0.1" || pocket.pathname !== "/tts" ||
+    pocket.username || pocket.password || pocket.search || pocket.hash)) throw new Error("Pocket TTS must use a local /tts endpoint");
 const listenPort = Number(port);
 if (!Number.isSafeInteger(listenPort) || listenPort < 1 || listenPort > 65535) throw new Error("Invalid adapter port");
 
@@ -28,7 +28,9 @@ const parakeet = new sherpa.OfflineRecognizer({ featConfig, modelConfig: {
   ...cpu, modelType: "nemo_transducer", tokens: files(parakeetDir, "tokens.txt"),
   transducer: transducer(parakeetDir, ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx"]),
 } });
-const zipformer = new sherpa.OnlineRecognizer({ featConfig, modelConfig: {
+type OnlineRecognizer = InstanceType<typeof sherpa.OnlineRecognizer>;
+let zipformer: OnlineRecognizer | undefined;
+const getZipformer = (): OnlineRecognizer => zipformer ??= new sherpa.OnlineRecognizer({ featConfig, modelConfig: {
   ...cpu, tokens: files("zipformer", "tokens.txt"),
   transducer: transducer("zipformer", ["encoder", "decoder", "joiner"].map((part) => part + "-epoch-99-avg-1-chunk-16-left-128.int8.onnx")),
 }, decodingMethod: "greedy_search", enableEndpoint: false });
@@ -65,26 +67,29 @@ async function transcribe(req: IncomingMessage, res: ServerResponse) {
   const file = form.get("file");
   if (!(file instanceof Blob)) throw new Error("Missing audio upload");
   const wav = decodeWav(new Uint8Array(await file.arrayBuffer()));
-  if (wav.sampleRate !== 8000) throw new Error("This adapter expects 8 kHz input");
+  const sampleRate = wav.sampleRate;
+  if (sampleRate !== 8000 && sampleRate !== 16000) throw new Error("Expected 8 or 16 kHz input");
   const samples = Float32Array.from(downmix(wav.pcm, wav.channels), (sample) => sample / 32768);
   const model = form.get("model");
   let text: string;
   if (model === "parakeet") {
     const stream = parakeet.createStream();
-    stream.acceptWaveform({ samples: parakeetInput(samples), sampleRate: 16000 });
+    stream.acceptWaveform({ samples: sampleRate === 8000 ? parakeetInput(samples) : samples, sampleRate: 16000 });
     parakeet.decode(stream);
     text = parakeet.getResult(stream).text;
   } else if (model === "zipformer") {
-    const stream = zipformer.createStream();
-    const padded = new Float32Array(samples.length + 4160);
+    const recognizer = getZipformer();
+    const stream = recognizer.createStream();
+    const chunkSamples = sampleRate * 0.04;
+    const padded = new Float32Array(samples.length + sampleRate * 0.52);
     padded.set(samples);
-    for (let offset = 0; offset < padded.length; offset += 320) {
-      stream.acceptWaveform({ samples: padded.subarray(offset, offset + 320), sampleRate: 8000 });
-      while (zipformer.isReady(stream)) zipformer.decode(stream);
+    for (let offset = 0; offset < padded.length; offset += chunkSamples) {
+      stream.acceptWaveform({ samples: padded.subarray(offset, offset + chunkSamples), sampleRate });
+      while (recognizer.isReady(stream)) recognizer.decode(stream);
     }
     stream.inputFinished();
-    while (zipformer.isReady(stream)) zipformer.decode(stream);
-    text = zipformer.getResult(stream).text;
+    while (recognizer.isReady(stream)) recognizer.decode(stream);
+    text = recognizer.getResult(stream).text;
   } else {
     throw new Error("Unknown STT model");
   }
@@ -93,6 +98,7 @@ async function transcribe(req: IncomingMessage, res: ServerResponse) {
 }
 
 async function pocketAudio(text: string, res: ServerResponse) {
+  if (!pocket) throw new Error("Pocket TTS requires a loopback /tts URL");
   const body = new FormData();
   body.set("text", text);
   const response = await fetch(pocket, { method: "POST", body, redirect: "error", signal: AbortSignal.timeout(15_000) });
