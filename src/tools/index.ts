@@ -52,6 +52,7 @@ const messageSchema = z.object({
 type Booking = z.output<typeof bookingSchema>;
 type CallbackMessage = z.output<typeof messageSchema> & { callbackNumber: string };
 type Proposal<T> = { input: T; turn: number; played: boolean };
+type WriteProposal<T> = Proposal<T> & { operationId: string };
 
 function isCallbackConfirmation(text: string, note: CallbackMessage): boolean {
   const normalized = text.toLowerCase().replaceAll("’", "'").trim();
@@ -71,8 +72,8 @@ function fail(reason: string) {
 export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   const callerTz = ctx.callerE164 ? areaCodeInfo(ctx.callerE164)?.timeZone : undefined;
   let lastSlots: Slot[] = [];
-  let proposal: Proposal<Booking> | undefined;
-  let message: Proposal<CallbackMessage> | undefined;
+  let proposal: WriteProposal<Booking> | undefined;
+  let message: WriteProposal<CallbackMessage> | undefined;
   let feeder: Proposal<Exclude<FeederAction, { action: "watch_yard" }>> | undefined;
   let feederAttempts = 0;
   const hasPendingTurn = (turn: number) => [proposal, message, feeder].some((pending) => pending?.turn === turn);
@@ -126,7 +127,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     if (!ctx.readBookingProposal) return fail("booking_readback_unavailable");
     if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
     const say = describeSlot(input, callerTz, ctx.template.businessTimeZone);
-    const pending = { input, turn, played: false };
+    const pending = { input, turn, played: false, operationId: crypto.randomUUID() };
     proposal = pending;
     ctx.readBookingProposal(
       turn,
@@ -136,7 +137,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     return { ok: true as const, status: "awaiting_confirmation", say };
   }
 
-  async function commitBooking(input: Booking, requestContext?: RequestContext) {
+  async function commitBooking({ input, operationId }: WriteProposal<Booking>, requestContext?: RequestContext) {
     if (!ctx.calendar) return;
     bookings++;
     try {
@@ -148,7 +149,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         phone: ctx.callerE164 ?? "unknown",
         topic: input.topic,
         notes: input.notes,
-      });
+      }, operationId);
       if (!r.ok) {
         setToolReply(requestContext, r.error === "unavailable"
           ? "That time was just taken. Would you like me to check for another opening?"
@@ -159,7 +160,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       const say = describeSlot(slot, callerTz, ctx.template.businessTimeZone);
       setToolReply(requestContext, `I've booked your meeting for ${say}.`);
     } catch {
-      setToolReply(requestContext, "I couldn’t complete the booking. Would you like me to take a message?");
+      ctx.log?.("calendar submission outcome unknown", { operationId });
+      setToolReply(requestContext, "I couldn’t verify whether the booking went through. Would you like me to take a message?");
     }
   }
 
@@ -180,7 +182,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       return;
     }
     if (booking?.played && booking.turn + 1 === turn && consumeBookingConfirmation(requestContext)) {
-      await commitBooking(booking.input, requestContext);
+      await commitBooking(booking, requestContext);
       return;
     }
     if (!callback?.played || callback.turn + 1 !== turn || !isCallbackConfirmation(transcript, callback.input)) {
@@ -223,16 +225,16 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     }
     notes++;
     const { name, callbackNumber, reason, bestTime, priority } = callback.input;
-    let delivered = false;
-    try {
-      delivered = await sendNote(ctx.notes, {
-        name, callbackNumber, reason, bestTime, priority, template: ctx.template.id, callerId: ctx.callerE164, at: new Date().toISOString(),
-      });
-    } catch {
-      // A failure may be ambiguous. A retry requires a new readback and caller confirmation.
-    }
-    setToolReply(requestContext, delivered ? `I've saved your message for ${ctx.template.ownerName}.`
-      : "I couldn’t save your message. Would you like to try again?");
+    const result = await sendNote(ctx.notes, {
+      name, callbackNumber, reason, bestTime, priority, template: ctx.template.id, callerId: ctx.callerE164, at: new Date().toISOString(),
+    }, callback.operationId);
+    if (result === "unknown") ctx.log?.("callback submission outcome unknown", { operationId: callback.operationId });
+    const replies = {
+      accepted: `I've saved your message for ${ctx.template.ownerName}.`,
+      rejected: "I couldn’t save your message. Would you like to try again?",
+      unknown: "I couldn’t verify whether your message was saved.",
+    };
+    setToolReply(requestContext, replies[result]);
   }
 
   const all = {
@@ -304,7 +306,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         const turn = turnNumber(context?.requestContext);
         if (turn === undefined || context?.abortSignal?.aborted || !ctx.readMessageProposal) return fail("need_explicit_confirmation");
         if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
-        const pending = { input: { ...input, callbackNumber: callback }, turn, played: false };
+        const pending = { input: { ...input, callbackNumber: callback }, turn, played: false, operationId: crypto.randomUUID() };
         message = pending;
         const spokenNumber = callback.startsWith("+1") && callback.length === 12 ? callback.slice(2) : callback.slice(1);
         ctx.readMessageProposal(turn, `I have ${input.name} at ${spokenNumber.split("").join(" ")}. Is that correct?`, () => { pending.played = true; });

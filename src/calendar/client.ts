@@ -43,9 +43,10 @@ export interface CalendarConfig {
 export class CalendarClient {
   constructor(private readonly cfg: CalendarConfig) {}
 
-  async #post(url: string, body: unknown): Promise<unknown> {
+  async #post(url: string, body: unknown, operationId?: string): Promise<unknown> {
     const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
     if (this.cfg.authHeader && this.cfg.authValue) headers[this.cfg.authHeader] = this.cfg.authValue;
+    if (operationId) headers["idempotency-key"] = operationId;
     const res = await (this.cfg.fetch ?? fetch)(url, {
       method: "POST",
       redirect: "error",
@@ -54,7 +55,9 @@ export class CalendarClient {
       signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 5000),
     });
     const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok && j.ok !== false) throw new Error(`calendar HTTP ${res.status}`);
+    if (!res.ok && (res.status >= 500 || res.status === 408 || j?.ok !== false)) {
+      throw new Error(`calendar HTTP ${res.status}`);
+    }
     return j;
   }
 
@@ -65,8 +68,8 @@ export class CalendarClient {
     return { timeZone: j.timeZone, slots };
   }
 
-  async book(req: BookRequest): Promise<BookResult> {
-    const j = (await this.#post(this.cfg.bookUrl, req)) as Record<string, unknown>;
+  async book(req: BookRequest, operationId?: string): Promise<BookResult> {
+    const j = (await this.#post(this.cfg.bookUrl, req, operationId)) as Record<string, unknown>;
     if (j.ok === true) return j as BookResult;
     return { ok: false, error: typeof j.error === "string" ? j.error : "unknown" };
   }

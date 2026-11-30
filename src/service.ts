@@ -64,6 +64,7 @@ const header = (h: Record<string, string | string[] | undefined>, k: string) => 
 };
 
 export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}): VoiceService {
+  if (cfg.moqMirror) throw new Error("MOQ_MIRROR_URL requires an encrypted media adapter. This service has no mirror adapter wired.");
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: cfg.logTranscripts });
   const telnyx = opts.telnyx ?? new TelnyxClient(cfg.telnyx.apiKey, cfg.telnyx.apiBase, opts.fetch);
   const templates = loadTemplates([BUILTIN_TEMPLATE_DIR, ...cfg.templates.dirs]);
@@ -209,6 +210,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         template: t,
         callerE164: caller,
         callerKey: resource,
+        log: (message, fields) => log("warn", message, { call: shortCallId(call.callControlId), ...fields }),
         calendar,
         numberLookup,
         feeder: cfg.feeder ? { ...cfg.feeder, fetch: opts.fetch } : undefined,

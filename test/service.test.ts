@@ -43,6 +43,11 @@ const initiated = (id: string, to = DID, from = "+12125550100", eventId = crypto
 });
 const tick = () => new Promise((r) => setTimeout(r, 30));
 
+test("configured MoQ mirroring fails at startup until a publisher is wired", () => {
+  const cfg = loadConfig(baseEnv({ MOQ_MIRROR_URL: "https://relay.example.test/" }));
+  assert.throws(() => createVoiceService(cfg), /MOQ_MIRROR_URL requires an encrypted media adapter/);
+});
+
 test("signed call destinations select each built-in persona independently", async (t) => {
   const templates = ["job-assistant", "moq-pro", "night-operator", "meeting-watch"];
   const numbers = templates.map((_, index) => `+1202555010${index}`);

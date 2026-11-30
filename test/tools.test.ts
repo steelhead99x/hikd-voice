@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
 import { CalendarClient } from "../src/calendar/client.ts";
 import { loadTemplates } from "../src/templates/index.ts";
 import { buildTools, type CallToolContext } from "../src/tools/index.ts";
@@ -119,7 +122,7 @@ test("area code lookup and caller hashing", async () => {
 test("a callback rejected by the note sink is reported as a delivery failure", async () => {
   const note = { name: "Jordan Lee", reason: "Project proposal" };
   const workflow = buildTools(ctx([], {
-    notes: { url: "https://notes.test/callback", fetch: async () => new Response(null, { status: 503 }) },
+    notes: { url: "https://notes.test/callback", fetch: async () => new Response(null, { status: 422 }) },
   }), new Set(["take_message"]));
   assert.equal((await run(workflow.tools.take_message, note, "Read it back", 1)).status, "awaiting_confirmation");
   assert.match((await confirm(workflow)) ?? "", /couldn’t save your message/);
@@ -257,4 +260,62 @@ test("yard availability uses the same caller allowlist as feeder changes", async
   assert.equal(calls, 0);
   assert.deepEqual(await run(yard("+12125550100"), {}), { ok: true });
   assert.equal(calls, 1);
+});
+
+test("Night Operator submits urgent notes and reports a dropped reply as uncertain", async (t) => {
+  const received: { key: string | undefined; body: Record<string, unknown> }[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    received.push({ key: req.headers["idempotency-key"] as string | undefined, body: JSON.parse(Buffer.concat(chunks).toString()) });
+    if (received.length === 2) req.socket.destroy();
+    else res.writeHead(204).end();
+  }).listen(0, "127.0.0.1");
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/callback`;
+  const template = loadTemplates().get("night-operator")!;
+  const workflow = buildTools(ctx([], { template, notes: { url } }), new Set(["take_message"]));
+  const note = { name: "Jordan Lee", reason: "Please call about the service outage", priority: "urgent" };
+  await run(workflow.tools.take_message, note, "Read it back", 1);
+  assert.equal(received.length, 0);
+  assert.match((await confirm(workflow)) ?? "", /saved your message/);
+  await run(workflow.tools.take_message, note, "Read it back", 3);
+  assert.match((await confirm(workflow, "Yes.", 4)) ?? "", /couldn’t verify whether your message was saved/);
+  assert.equal(await confirm(workflow, "Yes.", 4), undefined);
+  assert.equal(received.length, 2);
+  assert.equal(received[0]?.body.priority, "urgent");
+  assert.equal(received[0]?.body.template, "night-operator");
+  assert.equal(received[0]?.body.callbackNumber, "+12125550100");
+  assert.match(received[0]?.key ?? "", /^[a-f0-9-]{36}$/);
+  assert.match(received[1]?.key ?? "", /^[a-f0-9-]{36}$/);
+  assert.notEqual(received[0]?.key, received[1]?.key);
+});
+
+test("two Job Assistant calls receive distinct write IDs and one conflict for the same slot", async () => {
+  const writes: string[] = [];
+  const calendar = new CalendarClient({
+    slotsUrl: "https://cal.test/slots", bookUrl: "https://cal.test/book",
+    fetch: async (url, init) => {
+      if (String(url).endsWith("/slots")) return Response.json({ ok: true, slots });
+      writes.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+      return writes.length === 1 ? Response.json({ ok: true, bookingId: 1 })
+        : Response.json({ ok: false, error: "unavailable" }, { status: 409 });
+    },
+  });
+  const workflows = ["+12125550100", "+12125550101"].map((callerE164) =>
+    buildTools(ctx([], { calendar, callerE164 }), new Set(["get_available_times", "book_meeting"])));
+  for (const workflow of workflows) {
+    await run(workflow.tools.get_available_times, {});
+    await run(workflow.tools.book_meeting, {
+      slotId: slots[0]!.slotId, startAt: slots[0]!.startAt, name: "Pat Lee", email: "pat@example.com", topic: "Intro",
+    }, "Read it back", 1);
+  }
+  assert.deepEqual(writes, []);
+  const replies = await Promise.all(workflows.map((workflow) => confirm(workflow)));
+  assert.equal(replies.filter((reply) => /booked your meeting/.test(reply ?? "")).length, 1);
+  assert.equal(replies.filter((reply) => /just taken/.test(reply ?? "")).length, 1);
+  assert.equal(writes.length, 2);
+  writes.forEach((id) => assert.match(id, /^[a-f0-9-]{36}$/));
+  assert.notEqual(writes[0], writes[1]);
 });
