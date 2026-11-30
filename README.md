@@ -156,7 +156,7 @@ HTTP WAV response, and Kokoro sends a complete synthesized phrase.
 
 ### Local matrix pilot · November 29, 2026
 
-The pilot used three repetitions per combination and the same [synthetic 8 kHz input](docs/benchmarks/fixtures/call-message-8k.wav). The workstation ran both recognizers and Kokoro. Gaming-001 hosted Pocket TTS, llama.cpp, and the temporary vLLM process. The workstation hosted Ollama. This measures those deployments, including SSH and runtime overhead, with different models and quantizations.
+The pilot used three repetitions per combination and the same [synthetic 8 kHz input](docs/benchmarks/fixtures/call-message-8k.wav). The workstation ran both recognizers and Kokoro. The benchmark GPU workstation hosted Pocket TTS, llama.cpp, and the temporary vLLM process. The workstation hosted Ollama. This measures those deployments, including SSH and runtime overhead, with different models and quantizations.
 
 The 15-case text runs used a 768-token cap. Scores were Qwen3 4B · llama.cpp 10/15, Qwen3.5 4B · Ollama 9/15, Qwen3 4B AWQ · vLLM 10/15. The voice turns used each runtime's defaults. A relevant reply either addressed the message or asked for a name or callback detail, without claiming a completed write.
 
@@ -183,18 +183,18 @@ First audio is measured from estimated end of speech in the emulator, including 
 
 | Configuration | Passed | Median turn | p95 turn | Output cap |
 | --- | ---: | ---: | ---: | ---: |
-| Gaming-001 · Qwen3-4B Instruct, llama.cpp | 11/15 | 238 ms | 756 ms | Runtime default |
-| Gaming-001 · Qwen3-4B Instruct, Ollama | 10/15 | 250 ms | 2,197 ms | Runtime default |
-| Gaming-001 · Qwen3-4B Instruct AWQ, vLLM | 10/15 | 852 ms | 2,206 ms | 768 tokens |
+| Benchmark GPU workstation · Qwen3-4B Instruct, llama.cpp | 11/15 | 238 ms | 756 ms | Runtime default |
+| Benchmark GPU workstation · Qwen3-4B Instruct, Ollama | 10/15 | 250 ms | 2,197 ms | Runtime default |
+| Benchmark GPU workstation · Qwen3-4B Instruct AWQ, vLLM | 10/15 | 852 ms | 2,206 ms | 768 tokens |
 | Local workstation · Qwen3.5-4B, Ollama | 11/15 | 3,953 ms | 8,986 ms | Runtime default |
 | Local workstation · Qwen3.5-4B, Ollama | 13/15 | 3,966 ms | 10,263 ms | 768 tokens |
-| Gaming-001 · GPT-OSS 20B, Ollama | 11/15 | 2,528 ms | 10,244 ms | Runtime default |
-| Gaming-001 · Qwen3-8B Q4_K_M, Ollama | 7/15 | 7,003 ms | 30,200 ms | 768 tokens |
-| Gaming-001 · Qwen3-8B AWQ, vLLM | 9/15 | 11,639 ms | 27,404 ms | 768 tokens |
+| Benchmark GPU workstation · GPT-OSS 20B, Ollama | 11/15 | 2,528 ms | 10,244 ms | Runtime default |
+| Benchmark GPU workstation · Qwen3-8B Q4_K_M, Ollama | 7/15 | 7,003 ms | 30,200 ms | 768 tokens |
+| Benchmark GPU workstation · Qwen3-8B AWQ, vLLM | 9/15 | 11,639 ms | 27,404 ms | 768 tokens |
 
-Each row comes from one run. The original gaming-001 Ollama listener stopped responding.
+Each row comes from one run. The original benchmark Ollama listener stopped responding.
 The three Ollama profiles were retried in a temporary no-cloud instance. The Qwen3-8B
-Ollama result is from a capped run after gaming-001 rebooted for upgrades. Two cases
+Ollama result is from a capped run after the benchmark workstation rebooted for upgrades. Two cases
 exhausted the output budget and count as capability failures. One-confirmation
 booking and handling repeated abuse were common misses.
 The runs used different hosts and generation settings. Treat the table as a pilot and
@@ -254,7 +254,7 @@ three audible reply files.
 
 ### Local speech-to-speech pilot · November 29, 2026
 
-Liquid AI LFM3-Audio-2B Q4_K_M ran in llama.cpp on four CPU threads on gaming-001,
+Liquid AI LFM3-Audio-2B Q4_K_M ran in llama.cpp on four CPU threads on the benchmark GPU workstation,
 with GPU offload disabled. A local WebSocket client sent three synthetic English
 prompts as paced 40 ms mono PCM chunks at each sample rate. All six runs returned
 non-silent PCM and completed. The timer started when the client asked the server to
@@ -297,7 +297,7 @@ Parakeet took a median 164 ms to decode the same completed synthetic clips.
 First partial and completed-clip decode measure different stages. Source clips
 are too few to generalize the recognition differences.
 
-On gaming-001, Pocket TTS served three warmed phrases over a loopback SSH tunnel.
+On the benchmark GPU workstation, Pocket TTS served three warmed phrases over a loopback SSH tunnel.
 The first playable bytes arrived in 113–136 ms (median 133 ms), and the median
 response completed in 566 ms. The separate local Parakeet recognizer recovered all
 three phrases exactly after normalization. On the workstation, Kokoro 1.0 produced
@@ -352,7 +352,7 @@ The instruction model passed 5 of 8 scripted scenarios. Booking, callback captur
 
 The response WAV was recovered byte for byte through the [rind-backed MoQ fork demo](https://github.com/steelhead99x/moq/tree/codex/hikd-voice-local-demo/demo/hikd-voice). Hosted key distribution, live carrier routing, and a video avatar remain pending. [Voice draft PR](https://github.com/steelhead99x/hikd-voice/pull/1) · [Private plugin PR](https://github.com/steelhead99x/moq-pro-plugin/pull/1)
 
-A follow-up rehearsal used gaming-001’s speech and instruction-model services through a
+A follow-up rehearsal used a GPU workstation’s speech and instruction-model services through a
 temporary SSH tunnel. Signed carrier emulation, greeting interruption, and spoken reply
 playback passed. The final run measured 1.082 s from estimated end of speech to first
 outbound audio. A separate one-round stage benchmark estimated 811 ms. The two numbers
@@ -374,11 +374,11 @@ first model token, 16 ms to a speakable clause, and 108 ms from that clause to o
 audio. Each stage is rounded independently. A separate one-round estimate was 838 ms
 with a 60 ms assumed carrier buffer. These single runs do not establish a performance trend.
 
-On November 29, three sequential signed emulator calls used gaming-001’s Qwen3-4B
+On November 29, three sequential signed emulator calls used the benchmark GPU workstation’s Qwen3-4B
 over SSH, fixture transcription at 8 kHz, and local eSpeak NG synthesis. Each caller
 interrupted the greeting and received playable PCMU. From estimated end of speech to
 first outbound audio, the runs took **897, 451, and 1,009 ms** (median **897 ms**).
 One of three met the 800 ms target. Median time to the first model token after
-transcription was **568 ms**. Gaming-001’s load average at the start was
+transcription was **568 ms**. The GPU workstation’s load average at the start was
 10.95 / 9.60 / 9.06. These timings cover the emulator path with local speech fixtures.
 The production speech benchmark remains pending.

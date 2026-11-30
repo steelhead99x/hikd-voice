@@ -6,7 +6,7 @@
   "methodology": {
     "repetitionsPerVariant": 1,
     "timing": "Completed text turns, including local fixture tool handling",
-    "host": "Gaming-001 (RTX 5060 Ti 16 GiB per GPU), except the Qwen3.5 workstation reference",
+    "host": "benchmark GPU workstation (RTX 5060 Ti 16 GiB per GPU), except the Qwen3.5 workstation reference",
     "llamaCpp": "GPU profiles used full offload, 4,096-token context, one slot and Jinja chat templates. Reasoning was off unless indicated. LFM3-Audio used four CPU threads in text mode.",
     "vllm": "Cached AWQ checkpoint with eager execution, 4,096-token context, one sequence and the Hermes tool parser."
   },
