@@ -12,6 +12,9 @@ test("config accepts a valid env", () => {
   assert.deepEqual(llmProviderOptions(loadConfig(baseEnv({ LLM_REASONING_EFFORT: "low" }))), {
     openaiCompatible: { reasoningEffort: "low" },
   });
+  assert.deepEqual(llmProviderOptions(loadConfig(baseEnv({ LLM_REASONING_EFFORT: "none" }))), {
+    openaiCompatible: { reasoningEffort: "none" },
+  });
   assert.equal(c.stt.sampleRate, 16000);
   assert.equal(loadConfig(baseEnv({ STT_SAMPLE_RATE: "8000" })).stt.sampleRate, 8000);
 });

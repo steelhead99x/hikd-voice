@@ -44,7 +44,7 @@ export interface Config {
   llm: {
     provider: LlmProvider;
     openaiCompatible?: EndpointConfig;
-    reasoningEffort?: "low" | "medium" | "high";
+    reasoningEffort?: "none" | "low" | "medium" | "high";
     xai?: { apiKey: string; model: string; reasoningEffort: "low" | "medium" | "high" | "xhigh" };
   };
   agent: {
@@ -139,8 +139,8 @@ export function loadConfig(env: Env = process.env): Config {
   const provider = (env.LLM_PROVIDER ?? "openai-compatible") as LlmProvider;
   if (provider !== "openai-compatible" && provider !== "xai") throw new ConfigError("LLM_PROVIDER must be openai-compatible or xai");
   const localEffort = env.LLM_REASONING_EFFORT?.trim() || undefined;
-  if (localEffort !== undefined && localEffort !== "low" && localEffort !== "medium" && localEffort !== "high") {
-    throw new ConfigError("LLM_REASONING_EFFORT must be low, medium or high");
+  if (localEffort !== undefined && localEffort !== "none" && localEffort !== "low" && localEffort !== "medium" && localEffort !== "high") {
+    throw new ConfigError("LLM_REASONING_EFFORT must be none, low, medium or high");
   }
   const effort = (env.XAI_REASONING_EFFORT ?? "xhigh") as "low" | "medium" | "high" | "xhigh";
   if (!["low", "medium", "high", "xhigh"].includes(effort)) throw new ConfigError("XAI_REASONING_EFFORT must be low, medium, high or xhigh");
