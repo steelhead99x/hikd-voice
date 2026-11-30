@@ -162,19 +162,25 @@ function endpoint(env: Env, prefix: string, allowLoopback: boolean, modelDefault
 }
 
 function calendarConfig(env: Env, allowLoopback: boolean): CalendarConfig | undefined {
+  const requireAuth = bool(env, "CALENDAR_REQUIRE_AUTH", false);
   const client = env.CALENDAR_JWT_CLIENT_ID?.trim();
   const file = env.CALENDAR_JWT_PRIVATE_JWK_FILE?.trim();
+  const authHeader = env.CALENDAR_AUTH_HEADER?.trim() || undefined;
+  const authValue = env.CALENDAR_AUTH_VALUE?.trim() || undefined;
   const signed = Boolean(client || file);
-  if (!env.CALENDAR_SLOTS_URL && !env.CALENDAR_BOOK_URL && !signed) return undefined;
+  if (!env.CALENDAR_SLOTS_URL && !env.CALENDAR_BOOK_URL && !signed && !requireAuth && !authHeader && !authValue) return undefined;
   const slotsUrl = assertSecureUrl(req(env, "CALENDAR_SLOTS_URL"), "CALENDAR_SLOTS_URL", allowLoopback);
   const bookUrl = assertSecureUrl(req(env, "CALENDAR_BOOK_URL"), "CALENDAR_BOOK_URL", allowLoopback);
   if (!signed) {
-    return { slotsUrl, bookUrl, authHeader: env.CALENDAR_AUTH_HEADER || undefined, authValue: env.CALENDAR_AUTH_VALUE || undefined };
+    if ((requireAuth || authHeader || authValue) && (!authHeader || !authValue)) {
+      throw new ConfigError("set both CALENDAR_AUTH_HEADER and CALENDAR_AUTH_VALUE or configure signed calendar JWT authentication");
+    }
+    return { slotsUrl, bookUrl, authHeader, authValue };
   }
   if (!client || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(client) || !file) {
     throw new ConfigError("set a valid CALENDAR_JWT_CLIENT_ID and CALENDAR_JWT_PRIVATE_JWK_FILE");
   }
-  if (env.CALENDAR_AUTH_HEADER || env.CALENDAR_AUTH_VALUE) {
+  if (authHeader || authValue) {
     throw new ConfigError("choose either signed calendar JWT or static calendar authentication");
   }
   const audience = new URL(slotsUrl).origin;

@@ -43,37 +43,52 @@ export interface CalendarConfig {
   fetch?: typeof fetch;
 }
 
+export class CalendarRequestError extends Error {
+  constructor(
+    readonly reason: "auth_rejected" | "timeout" | "transport" | "http" | "invalid_response" | "rejected",
+    readonly status?: number,
+  ) {
+    super(`Calendar request failed: ${reason}`);
+  }
+}
+
 export class CalendarClient {
   constructor(private readonly cfg: CalendarConfig) {}
 
-  async #post(url: string, body: unknown, operationId?: string): Promise<unknown> {
+  async #post(url: string, body: unknown, operationId?: string): Promise<Record<string, unknown>> {
     const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
     if (this.cfg.authHeader && this.cfg.authValue) headers[this.cfg.authHeader] = this.cfg.authValue;
     if (this.cfg.signedBearer) headers.authorization = `Bearer ${this.cfg.signedBearer()}`;
     if (operationId) headers["idempotency-key"] = operationId;
-    const res = await (this.cfg.fetch ?? fetch)(url, {
-      method: "POST",
-      redirect: "error",
-      headers,
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 5000),
-    });
-    const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok && (res.status >= 500 || res.status === 408 || j?.ok !== false)) {
-      throw new Error(`calendar HTTP ${res.status}`);
+    const signal = AbortSignal.timeout(this.cfg.timeoutMs ?? 5000);
+    let res: Response;
+    try {
+      res = await (this.cfg.fetch ?? fetch)(url, {
+        method: "POST", redirect: "error", headers, body: JSON.stringify(body), signal,
+      });
+    } catch {
+      throw new CalendarRequestError(signal.aborted ? "timeout" : "transport");
+    }
+    if (res.status === 401 || res.status === 403) throw new CalendarRequestError("auth_rejected", res.status);
+    if (res.status >= 500 || res.status === 408) throw new CalendarRequestError("http", res.status);
+    const j = await res.json().catch(() => undefined) as Record<string, unknown> | undefined;
+    if (!res.ok && j?.ok !== false) throw new CalendarRequestError("http", res.status);
+    if (!j || typeof j.ok !== "boolean") {
+      throw new CalendarRequestError(signal.aborted ? "timeout" : "invalid_response", res.status);
     }
     return j;
   }
 
   async slots(): Promise<{ timeZone?: string; slots: Slot[] }> {
     const j = (await this.#post(this.cfg.slotsUrl, {})) as { ok?: boolean; timeZone?: string; slots?: Slot[] };
-    if (!j.ok) throw new Error("calendar slots unavailable");
-    const slots = (j.slots ?? []).filter((s) => Number.isFinite(s.slotId) && Number.isFinite(s.startAt));
+    if (!j.ok) throw new CalendarRequestError("rejected");
+    if (j.slots !== undefined && !Array.isArray(j.slots)) throw new CalendarRequestError("invalid_response");
+    const slots = (j.slots ?? []).filter((s) => s && Number.isFinite(s.slotId) && Number.isFinite(s.startAt));
     return { timeZone: j.timeZone, slots };
   }
 
   async book(req: BookRequest, operationId?: string): Promise<BookResult> {
-    const j = (await this.#post(this.cfg.bookUrl, req, operationId)) as Record<string, unknown>;
+    const j = await this.#post(this.cfg.bookUrl, req, operationId);
     if (j.ok === true) return j as BookResult;
     return { ok: false, error: typeof j.error === "string" ? j.error : "unknown" };
   }

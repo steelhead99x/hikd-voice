@@ -94,6 +94,32 @@ test("booking guards: unoffered time, taken slot, limit", async () => {
   assert.equal(log.filter((l) => l.url.endsWith("/book")).length, 2);
 });
 
+test("calendar auth failures log only the operation, status and safe reason", async () => {
+  const events: unknown[] = [];
+  const denied = (status: number) => Response.json({ ok: false, error: "private response content" }, { status });
+  let allowSlots = false;
+  const calendar = new CalendarClient({
+    slotsUrl: "https://cal.test/slots", bookUrl: "https://cal.test/book",
+    fetch: async (url) => String(url).endsWith("/slots")
+      ? allowSlots ? Response.json({ ok: true, slots }) : denied(401)
+      : denied(403),
+  });
+  const workflow = buildTools(ctx([], { calendar, log: (msg, fields) => events.push({ msg, ...fields }) }),
+    new Set(["get_available_times", "book_meeting"]));
+  assert.deepEqual(await run(workflow.tools.get_available_times, {}), { ok: false, reason: "calendar_unavailable" });
+  assert.deepEqual(events.shift(), {
+    msg: "calendar request failed", operation: "slots", reason: "auth_rejected", status: 401,
+  });
+  allowSlots = true;
+  await run(workflow.tools.get_available_times, {});
+  const reply = await book(workflow, { slotId: 11, startAt: slots[0]!.startAt, name: "Pat Lee", email: "pat@example.com", topic: "Intro" });
+  assert.match(String(reply), /couldn’t complete the booking/);
+  assert.equal(events.length, 1);
+  const [{ operationId, ...log }] = events as [{ operationId: string; [key: string]: unknown }];
+  assert.match(operationId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(log, { msg: "calendar request failed", operation: "book", reason: "auth_rejected", status: 403 });
+});
+
 test("book_meeting schema permits preparing a proposal and requires a valid email", () => {
   const { tools } = buildTools(ctx([]), new Set(["book_meeting"]));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
