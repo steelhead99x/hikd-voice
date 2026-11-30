@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { loadNameBlacklist } from "./assistant/screening.ts";
 import { parseNumberBindings } from "./templates/index.ts";
-import { DEFAULT_MOQ_RELAY_URL, relayJwtFromEnv } from "./transport/moq-relay.ts";
+import { DEFAULT_MOQ_PROJECT, DEFAULT_MOQ_RELAY_URL, relayJwtFromEnv } from "./transport/moq-relay.ts";
 /**
  * Configuration, from environment variables only. See .env.example for every key.
  * Nothing here has a real default for a secret, a phone number or a hostname.
@@ -234,7 +234,7 @@ export function loadConfig(env: Env = process.env): Config {
     moqOfferSecret: env.MOQ_OFFER_SECRET?.trim() || undefined,
     moqRelay: (() => {
       const jwt = relayJwtFromEnv(env);
-      const project = env.MOQ_PRO_PROJECT?.trim() || "hikd-voice";
+      const project = env.MOQ_PRO_PROJECT?.trim() || DEFAULT_MOQ_PROJECT;
       const url = env.MOQ_RELAY_URL?.trim() || (jwt ? `https://cdn.moq.pro/${project}` : DEFAULT_MOQ_RELAY_URL);
       return { url, jwt, project };
     })(),

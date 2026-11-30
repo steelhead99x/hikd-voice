@@ -53,15 +53,17 @@ test("caller-name blacklist loads from env, never from a baked-in list", () => {
 });
 
 
-test("a moq.pro account token selects the hikd-voice relay path instead of anon", () => {
+test("a moq.pro account token selects the hikd relay path instead of anon", () => {
   const anon = loadConfig(baseEnv({}));
   assert.equal(anon.moqRelay?.url, "https://cdn.moq.pro/anon");
   assert.equal(anon.moqRelay?.jwt, undefined);
-  const account = loadConfig(baseEnv({ MOQ_TOKEN: "test-jwt-not-a-real-token", MOQ_PRO_PROJECT: "hikd-voice" }));
-  assert.equal(account.moqRelay?.url, "https://cdn.moq.pro/hikd-voice");
+  const account = loadConfig(baseEnv({ MOQ_TOKEN: "test-jwt-not-a-real-token" }));
+  assert.equal(account.moqRelay?.url, "https://cdn.moq.pro/hikd");
   assert.equal(account.moqRelay?.jwt, "test-jwt-not-a-real-token");
-  const explicit = loadConfig(baseEnv({ MOQ_RELAY_URL: "https://cdn.moq.pro/hikd-voice", MOQ_RELAY_JWT: "test-jwt-not-a-real-token" }));
-  assert.equal(explicit.moqRelay?.url, "https://cdn.moq.pro/hikd-voice");
+  const override = loadConfig(baseEnv({ MOQ_TOKEN: "test-jwt-not-a-real-token", MOQ_PRO_PROJECT: "hikd-voice" }));
+  assert.equal(override.moqRelay?.url, "https://cdn.moq.pro/hikd-voice");
+  const explicit = loadConfig(baseEnv({ MOQ_RELAY_URL: "https://cdn.moq.pro/hikd", MOQ_RELAY_JWT: "test-jwt-not-a-real-token" }));
+  assert.equal(explicit.moqRelay?.url, "https://cdn.moq.pro/hikd");
 });
 
 
@@ -70,7 +72,7 @@ test("MOQ_RELAY_JWT_FILE loads a token without putting it in the command line", 
   writeFileSync(file, "test-jwt-from-file-not-real\n", { mode: 0o600 });
   try {
     const c = loadConfig(baseEnv({ MOQ_RELAY_JWT_FILE: file }));
-    assert.equal(c.moqRelay?.url, "https://cdn.moq.pro/hikd-voice");
+    assert.equal(c.moqRelay?.url, "https://cdn.moq.pro/hikd");
     assert.equal(c.moqRelay?.jwt, "test-jwt-from-file-not-real");
   } finally {
     unlinkSync(file);

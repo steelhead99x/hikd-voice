@@ -63,8 +63,8 @@ export interface MoqRelayConnection {
   consumeOrigin: Moq.Origin.Producer;
 }
 
-export const DEFAULT_ACCOUNT_MOQ_RELAY_URL = "https://cdn.moq.pro/hikd-voice";
-export const DEFAULT_MOQ_PROJECT = "hikd-voice";
+export const DEFAULT_ACCOUNT_MOQ_RELAY_URL = "https://cdn.moq.pro/hikd";
+export const DEFAULT_MOQ_PROJECT = "hikd";
 
 /** JWT for cdn.moq.pro/<project>. Prefer MOQ_RELAY_JWT; MOQ_TOKEN and MOQ_JWT are aliases.
  * MOQ_RELAY_JWT_FILE loads the token from a local file (mode 600 recommended) so it never

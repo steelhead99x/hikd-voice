@@ -96,11 +96,11 @@ moq.pro authenticates with a JWT on the relay URL: `https://cdn.moq.pro/<project
 For hikd-voice set:
 
 ```
-MOQ_RELAY_URL=https://cdn.moq.pro/hikd-voice
+MOQ_RELAY_URL=https://cdn.moq.pro/hikd
 MOQ_RELAY_JWT_FILE=   # preferred: 600-permission JWT file, not in the repo
 # MOQ_RELAY_JWT=      # or MOQ_TOKEN / MOQ_JWT if you must set the token inline
 ```
 
-Mint a publish+subscribe token whose `root` is `hikd-voice` (or whose patterns include `hikd-voice/**`) with `moq auth sign` (or `@moq/auth sign`, or MoQ Studio `signMoqToken`). The signing JWK must be the key registered on that moq.pro project; cdn.moq.pro returns 401 for a token signed by a key it does not trust, including on `/anon`. Where to get the registered key: moq.pro project settings for the hikd-voice project (same account that already hosts `moq-time-for-goats` and `moqfeeder`). Do not reuse the paddock Worker `MOQ_JWT` (that one is subscribe-only for yard viewers).
+Mint a publish+subscribe token whose `root` is `hikd` (the moq.pro project) with `moq auth sign` (or `@moq/auth sign`, or MoQ Studio `signMoqToken`). Scope `put`/`get` (or `publish`/`subscribe`) to `**`, or narrower to `hikd-voice/**` so session tracks live under `hikd/hikd-voice/...`. The signing JWK must be the key registered on that moq.pro project; cdn.moq.pro returns 401 for a token signed by a key it does not trust, including on `/anon`. Where to get the registered key: moq.pro project settings for the `hikd` project (https://moq.pro/project/hikd/monitor/broadcasts; same account that already hosts `moq-time-for-goats` and `moqfeeder`). Do not reuse the paddock Worker `MOQ_JWT` (that one is subscribe-only for yard viewers).
 
-If `MOQ_RELAY_URL` is unset and a token is present, hikd-voice defaults to `https://cdn.moq.pro/hikd-voice`.
+If `MOQ_RELAY_URL` is unset and a token is present, hikd-voice defaults to `https://cdn.moq.pro/hikd`. Session tracks stay under `hikd-voice/...` inside that project (e.g. `hikd/hikd-voice/session/...`).

@@ -116,4 +116,4 @@ Override with `NUMBER_FRAMEWORKS`. Both use the shared core, including name-firs
 
 Preload STT, LLM and TTS at process start, then ping every `KEEP_WARM_MS` (default 30s) so the first call is not a 10.27s cold start like 747 on 29 Nov.
 
-The VPS edge now answers Telnyx media sockets and bridges PCM onto rind-encrypted MoQ session tracks. The GPU publishes encrypted health heartbeats and accepts encrypted offers. Production should use `https://cdn.moq.pro/hikd-voice` plus a token from `MOQ_RELAY_JWT_FILE` (preferred) or `MOQ_RELAY_JWT` (aliases `MOQ_TOKEN`, `MOQ_JWT`), not `/anon`.
+The VPS edge now answers Telnyx media sockets and bridges PCM onto rind-encrypted MoQ session tracks. The GPU publishes encrypted health heartbeats and accepts encrypted offers. Production should use `https://cdn.moq.pro/hikd` plus a token from `MOQ_RELAY_JWT_FILE` (preferred) or `MOQ_RELAY_JWT` (aliases `MOQ_TOKEN`, `MOQ_JWT`), not `/anon`.
