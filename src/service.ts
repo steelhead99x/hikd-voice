@@ -25,7 +25,7 @@ import { CallSession, type TurnTiming } from "./session/call.ts";
 import { TelnyxClient } from "./telnyx/client.ts";
 import { TelephonyCodec } from "./telnyx/codec.ts";
 import { parseMediaFrame, parseWebhook, type CallEvent } from "./telnyx/events.ts";
-import { fill, loadTemplates, BUILTIN_TEMPLATE_DIR, pickRandom, renderInstructions, type Template } from "./templates/index.ts";
+import { fill, loadTemplates, templateSearchDirs, pickRandom, renderInstructions, type Template } from "./templates/index.ts";
 import { admitMoqOffer } from "./transport/moq.ts";
 import { instructionVars } from "./assistant/core.ts";
 import { createScreening } from "./assistant/screening.ts";
@@ -72,7 +72,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   if (cfg.moqMirror) throw new Error("MOQ_MIRROR_URL requires an encrypted media adapter. This service has no mirror adapter wired.");
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: cfg.logTranscripts });
   const telnyx = opts.telnyx ?? new TelnyxClient(cfg.telnyx.apiKey, cfg.telnyx.apiBase, opts.fetch);
-  const templates = loadTemplates([BUILTIN_TEMPLATE_DIR, ...cfg.templates.dirs]);
+  const templates = loadTemplates(templateSearchDirs(cfg.templates.dirs));
   if (!templates.has(cfg.templates.defaultId)) throw new Error(`DEFAULT_TEMPLATE ${cfg.templates.defaultId} not found`);
   for (const id of cfg.templates.numberBindings.values()) if (!templates.has(id)) throw new Error(`NUMBER_TEMPLATES: unknown template ${id}`);
   let memory: Memory | undefined = opts.memory;

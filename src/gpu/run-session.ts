@@ -13,7 +13,7 @@ import { createMemory, memoryOptions } from "../memory/index.ts";
 import { jsonLogger, shortCallId, type Logger } from "../security/redact.ts";
 import { CallSession } from "../session/call.ts";
 import { TelephonyCodec } from "../telnyx/codec.ts";
-import { fill, loadTemplates, pickRandom, renderInstructions } from "../templates/index.ts";
+import { fill, loadTemplates, pickRandom, renderInstructions, templateSearchDirs } from "../templates/index.ts";
 import { buildTools } from "../tools/index.ts";
 import type { TransportSession } from "../transport/types.ts";
 import { OpenAICompatibleVoice } from "../voice/openai-compatible.ts";
@@ -26,7 +26,7 @@ export async function startMastraMoqSession(opts: {
 }): Promise<CallSession> {
   const cfg = opts.cfg;
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: false });
-  const templates = loadTemplates(cfg.templates.dirs);
+  const templates = loadTemplates(templateSearchDirs(cfg.templates.dirs));
   const to = opts.transport.meta.to;
   const id = opts.templateId || (to && cfg.templates.numberBindings.get(to)) || cfg.templates.defaultId;
   const t = templates.get(id);

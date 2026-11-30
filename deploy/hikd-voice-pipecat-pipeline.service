@@ -13,6 +13,8 @@ EnvironmentFile=/home/admin/.config/hikd-voice/gpu.env
 ExecStart=/home/admin/code/hikd-voice/assistants/pipecat/.venv/bin/python pipeline.py
 Restart=always
 RestartSec=2
+StandardOutput=append:/home/admin/.config/hikd-voice/logs/hikd-voice-pipecat-pipeline.log
+StandardError=append:/home/admin/.config/hikd-voice/logs/hikd-voice-pipecat-pipeline.log
 
 [Install]
 WantedBy=default.target

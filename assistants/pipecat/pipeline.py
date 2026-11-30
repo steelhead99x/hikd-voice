@@ -77,6 +77,10 @@ def persona_for(manifest: dict, to: str | None) -> dict:
     }
 
 
+def log_event(**fields: object) -> None:
+    print(json.dumps(fields, default=str), flush=True)
+
+
 class ScreeningState:
     def __init__(self, blacklist: list[str]):
         self.blacklist = blacklist
@@ -277,6 +281,7 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
     silence_ms = 0
     history: list[dict] = []
     greeted = False
+    audio_frames = 0
     turn_end_ms = int(os.environ.get("TURN_END_SILENCE_MS", "260"))
     energy = int(os.environ.get("PIPECAT_VAD_RMS", "250"))
 
@@ -302,18 +307,31 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
         buf.clear()
         voiced = False
         silence_ms = 0
-        text = await asyncio.to_thread(transcribe, pcm, sample_rate)
+        try:
+            text = await asyncio.to_thread(transcribe, pcm, sample_rate)
+        except Exception as exc:
+            log_event(pipecat="stt_error", bytes=len(pcm), err=type(exc).__name__)
+            return
+        log_event(pipecat="stt", bytes=len(pcm), chars=len(text), empty=not bool(text))
         if not text:
             return
         maybe_take_name(state, text)
         if state.blacklisted:
             reply = BLACKLIST_DEFLECTION
         else:
-            history.append({"role": "user", "content": text})
-            reply = await asyncio.to_thread(chat_reply, history)
-            history.append({"role": "assistant", "content": reply})
-        pcm, rate = await asyncio.to_thread(synthesize, reply)
-        await send_pcm(ws, pcm, rate, out_rate)
+            try:
+                history.append({"role": "user", "content": text})
+                reply = await asyncio.to_thread(chat_reply, history)
+                history.append({"role": "assistant", "content": reply})
+            except Exception as exc:
+                log_event(pipecat="llm_error", err=type(exc).__name__)
+                return
+        try:
+            pcm, rate = await asyncio.to_thread(synthesize, reply)
+            await send_pcm(ws, pcm, rate, out_rate)
+            log_event(pipecat="tts", chars=len(reply), pcm=len(pcm), rate=rate)
+        except Exception as exc:
+            log_event(pipecat="tts_error", err=type(exc).__name__)
 
     async for raw in ws:
         if isinstance(raw, bytes):
@@ -328,7 +346,9 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
             if msg.get("sampleRate"):
                 out_rate = int(msg["sampleRate"])
                 sample_rate = out_rate
+            log_event(pipecat="start", sampleRate=sample_rate, persona=persona.get("id") or persona.get("templateId") or persona.get("e164"))
             await greet()
+            log_event(pipecat="greeted")
         elif typ == "audio":
             if not greeted:
                 await greet()
@@ -337,15 +357,20 @@ async def handle_live(ws, state: ScreeningState, manifest: dict):
             if rate != sample_rate:
                 piece = _resample(piece, rate, sample_rate)
             buf.extend(piece)
+            audio_frames += 1
             dur_ms = 1000.0 * (len(piece) / 2) / max(sample_rate, 1)
-            if _rms(piece) >= energy:
+            rms = _rms(piece)
+            if rms >= energy:
                 voiced = True
                 silence_ms = 0
             elif voiced:
                 silence_ms += dur_ms
                 if silence_ms >= turn_end_ms:
                     await flush_turn()
+            if audio_frames in (1, 10, 50) or audio_frames % 200 == 0:
+                log_event(pipecat="audio", frames=audio_frames, bytes=len(buf), rms=round(rms, 1), voiced=voiced, silenceMs=round(silence_ms, 1))
         elif typ == "end":
+            log_event(pipecat="end", frames=audio_frames, buf=len(buf), voiced=voiced)
             await flush_turn()
             await ws.send(json.dumps({"type": "end"}))
             break

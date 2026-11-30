@@ -13,6 +13,8 @@ EnvironmentFile=/home/admin/.config/hikd-voice/gpu.env
 ExecStart=/home/admin/.local/node/bin/node --import tsx src/cli.ts serve
 Restart=always
 RestartSec=2
+StandardOutput=append:/home/admin/.config/hikd-voice/logs/hikd-voice-gpu-pipecat.log
+StandardError=append:/home/admin/.config/hikd-voice/logs/hikd-voice-gpu-pipecat.log
 # Outbound MoQ only. Do not open inbound voice ports.
 
 [Install]
