@@ -141,3 +141,20 @@ test("E2EE_ROOT_SECRET_FILE loads a secret without putting it in the command lin
     unlinkSync(file);
   }
 });
+
+test("feeder configuration validates parsed lists and preserves tool and signature overrides", () => {
+  const defaults = loadConfig(baseEnv({}));
+  assert.ok(defaults.allowedTools.has("feed_once"));
+  assert.equal(defaults.feeder, undefined);
+  assert.equal(defaults.telnyx.verifyStreamSignature, false);
+  assert.equal(loadConfig(baseEnv({ TELNYX_VERIFY_STREAM_SIGNATURE: "true" })).telnyx.verifyStreamSignature, true);
+  const feeder = { FEEDER_URL: "https://feeder.example.test", FEEDER_ALLOWED_CALLERS: "+15550001111", FEEDER_TARGETS: "demo-pen" };
+  assert.throws(() => loadConfig(baseEnv({ ...feeder, FEEDER_ALLOWED_CALLERS: " , , " })), /valid E.164/);
+  assert.throws(() => loadConfig(baseEnv({ ...feeder, FEEDER_ALLOWED_CALLERS: "invalid" })), /valid E.164/);
+  assert.throws(() => loadConfig(baseEnv({ ...feeder, FEEDER_TARGETS: " , , " })), /valid target IDs/);
+  assert.throws(() => loadConfig(baseEnv({ ...feeder, FEEDER_TARGETS: "bad target" })), /valid target IDs/);
+  const enabled = loadConfig(baseEnv({ ...feeder, ALLOWED_TOOLS: "watch_yard" }));
+  assert.deepEqual([...enabled.allowedTools], ["watch_yard"]);
+  assert.deepEqual([...enabled.feeder!.allowedCallers], [feeder.FEEDER_ALLOWED_CALLERS]);
+  assert.deepEqual([...enabled.feeder!.targets], [feeder.FEEDER_TARGETS]);
+});
