@@ -319,3 +319,66 @@ test("two Job Assistant calls receive distinct write IDs and one conflict for th
   writes.forEach((id) => assert.match(id, /^[a-f0-9-]{36}$/));
   assert.notEqual(writes[0], writes[1]);
 });
+
+test("Ranch Desk confirms a recurring feeder request and a later cancellation separately", async () => {
+  const template = loadTemplates().get("moq-pro")!;
+  const posts: unknown[] = [];
+  const workflow = buildTools(ctx([], {
+    template,
+    readFeederProposal: (_turn, _text, played) => played(),
+    feeder: {
+      url: "https://feeder.example.test/control",
+      targets: new Set(["demo-pen"]),
+      allowedCallers: new Set(["+12125550100"]),
+      fetch: async (_url, init) => {
+        posts.push(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true });
+      },
+    },
+  }), new Set(["feed_every", "feed_cancel"]));
+  const target = "demo-pen";
+  assert.equal((await run(workflow.tools.feed_every, { target, intervalMinutes: 120 }, "Feed every two hours.", 1)).status, "awaiting_confirmation");
+  assert.equal(posts.length, 0);
+  assert.match((await confirm(workflow)) ?? "", /feeder accepted/);
+  assert.equal((await run(workflow.tools.feed_cancel, { target }, "Cancel scheduled feeding.", 3)).status, "awaiting_confirmation");
+  assert.equal(posts.length, 1);
+  assert.match((await confirm(workflow, "Yes.", 4)) ?? "", /feeder accepted/);
+  assert.deepEqual(posts, [
+    { version: 1, action: "feed_every", target, intervalMinutes: 120 },
+    { version: 1, action: "feed_cancel", target },
+  ]);
+});
+
+test("Meeting Watch submits confirmed meeting support intake through the note sink", async () => {
+  const template = loadTemplates().get("meeting-watch")!;
+  const posts: unknown[] = [];
+  const workflow = buildTools(ctx([], {
+    template,
+    notes: {
+      url: "https://notes.example.test/callback",
+      fetch: async (_url, init) => {
+        posts.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      },
+    },
+  }), new Set(["take_message", "end_call", "book_meeting"]));
+  assert.equal(workflow.tools.book_meeting, undefined);
+  assert.match((await confirm(workflow, "I cannot join my meeting. Can you help me live a message?", 1)) ?? "", /take a message about the meeting/);
+  await run(workflow.tools.take_message, {
+    name: "Jordan Lee", reason: "The attendee could not join the meeting", callbackNumber: "212-555-0102",
+  }, "Read it back", 1);
+  assert.deepEqual(posts, []);
+  assert.match((await confirm(workflow)) ?? "", /saved your message/);
+  assert.equal(posts.length, 1);
+  assert.partialDeepStrictEqual(posts[0], {
+    type: "callback_note", template: "meeting-watch", reason: "The attendee could not join the meeting",
+    callbackNumber: "+12125550102",
+  });
+});
+
+test("calendar and feeder requests offer intake when their backends are absent", async () => {
+  const calendar = buildTools(ctx([], { calendar: undefined }), new Set(["get_available_times", "take_message"]));
+  assert.match((await confirm(calendar, "Can you check the calendar?")) ?? "", /calendar is unavailable.*leave a message/);
+  const ranch = buildTools(ctx([], { template: loadTemplates().get("moq-pro")! }), new Set(["feed_once", "take_message"]));
+  assert.match((await confirm(ranch, "Please feed the demo pen once.")) ?? "", /feeder is unavailable.*leave a message/);
+});

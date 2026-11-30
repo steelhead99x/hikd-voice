@@ -249,6 +249,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       greeting,
       closing: fill(t.closing, vars),
       maxCallSeconds: Math.min(t.maxCallSeconds, cfg.security.maxCallSeconds),
+      maxTurnWords: t.maxTurnWords,
       send: (f) => ws.readyState === ws.OPEN && ws.send(f),
       hangup: () => void telnyx.hangup(call.callControlId).catch(() => {}),
       log: (level, msg, fields) => log(level, msg, { call: cid, ...fields }),

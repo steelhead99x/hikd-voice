@@ -40,6 +40,7 @@ export interface CallSessionDeps {
   greeting: string;
   closing: string;
   maxCallSeconds: number;
+  maxTurnWords?: number;
   send: (frame: string) => void;
   hangup: () => void;
   log: Logger;
@@ -234,6 +235,7 @@ export class CallSession {
         abortSignal: ctl.signal,
         requestContext,
         maxSteps: 5,
+        modelSettings: { maxOutputTokens: 1536 },
         prepareStep: ({ stepNumber }) => stepNumber === 0 && preferredTool
           ? { toolChoice: { type: "tool", toolName: preferredTool } } : undefined,
         stopWhen: () => Boolean(this.#readback || toolReply(requestContext)),
@@ -241,15 +243,23 @@ export class CallSession {
       });
       let suppressedClaim = false;
       let generated = "";
+      let remainingWords = this.#d.maxTurnWords ?? 45;
       const speakGenerated = (parts: string[]) => {
         if (suppressedClaim || this.#readback || toolReply(requestContext)) return;
         for (const part of parts) {
-          generated = (generated + " " + part).slice(-600);
+          const toolMarker = part.search(/\[\s*(?:call|tool(?:_call)?)\b|\(\s*updating\s+(?:working\s+)?memory\b/i);
+          if (toolMarker >= 0) suppressedClaim = true;
+          const words = (toolMarker < 0 ? part : part.slice(0, toolMarker)).trim().split(/\s+/).filter(Boolean);
+          const spoken = words.slice(0, remainingWords).join(" ");
+          remainingWords -= Math.min(words.length, remainingWords);
+          if (!spoken) break;
+          generated = (generated + " " + spoken).slice(-600);
           if (unsupportedActionClaim(generated)) {
             suppressedClaim = true;
             break;
           }
-          speakReply(part);
+          speakReply(spoken);
+          if (suppressedClaim || remainingWords === 0) break;
         }
       };
       const reader = stream.textStream.getReader();

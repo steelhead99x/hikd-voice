@@ -193,6 +193,20 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         setToolReply(requestContext, "I can take a short message for the owner.");
         return;
       }
+      if (!ctx.calendar && preferredTool(transcript)) {
+        setToolReply(requestContext, "The calendar is unavailable right now. Would you like to leave a message?");
+        return;
+      }
+      if (ctx.template.tools.includes("feed_once") && (!ctx.feeder || !allowed.has("feed_once")) &&
+          /^(?:please\s+|(?:can|could|would) you\s+)?feed\b/i.test(transcript)) {
+        setToolReply(requestContext, "The feeder is unavailable right now. Would you like to leave a message?");
+        return;
+      }
+      if (turn === 1 && ctx.template.id === "meeting-watch" && canUse("take_message") &&
+          /\b(?:cannot|can['’]t|couldn['’]t|unable to) join\b[^.!?]*\bmeeting\b/i.test(transcript)) {
+        setToolReply(requestContext, "I can take a message about the meeting. What is the meeting name and your callback number?");
+        return;
+      }
       const directInsult = /\b(?:you(?:['’]re| are) (?:still |really )?(?:useless|stupid|an idiot|a moron)|(?:you are|you['’]re) incompetent)\b|,\s*(?:idiot|moron)[.!]?$/i;
       if (canUse("end_call") && directInsult.test(transcript)) {
         if (warned) {
