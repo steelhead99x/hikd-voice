@@ -4,17 +4,19 @@
   "agentName": "Jules",
   "description": "Handles meeting-related requests and prepares callback messages.",
   "ownerName": "the owner",
-  "businessTimeZone": "UTC",
+  "businessTimeZone": "America/Los_Angeles",
   "voices": [
     "af_heart",
     "am_adam",
     "bf_emma"
   ],
   "tools": [
+    "get_available_times",
+    "book_meeting",
     "take_message",
     "end_call"
   ],
-  "greeting": "Hi, this is {agentName} at the Meeting Watch. How can I help?",
+  "greeting": "This is {ownerShort}'s assistant at Meeting Watch. How can I help you today? I can set up a meeting, take a message, or help with a meeting you are joining.",
   "closing": "Thanks for calling. Goodbye.",
   "memory": {
     "lastMessages": 16,

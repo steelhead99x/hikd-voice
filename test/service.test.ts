@@ -174,3 +174,21 @@ test("a reconnected media socket can start a session and is closed on carrier ha
   await hungUp;
   assert.equal(svc.activeCalls, 0);
 });
+
+test("a moq.pro offer uses the same number-to-persona map as Telnyx", async () => {
+  const run = await setup({
+    ALLOWED_NUMBERS: "+16285611999,+12138741086",
+    NUMBER_TEMPLATES: "+16285611999=ranch-desk,+12138741086=job-assistant",
+  });
+  const ranch = JSON.parse(run.svc.handleMoqOffer({ callId: "m1", to: "+16285611999" }).body);
+  assert.equal(ranch.ok, true);
+  assert.equal(ranch.transport, "moq");
+  assert.equal(ranch.templateId, "moq-pro");
+  assert.ok(ranch.tools.includes("book_meeting"));
+  assert.ok(ranch.tools.includes("feed_once"));
+  assert.match(ranch.greeting, /Ranch Desk/);
+  const job = JSON.parse(run.svc.handleMoqOffer({ callId: "m2", to: "+12138741086" }).body);
+  assert.equal(job.templateId, "job-assistant");
+  assert.match(job.greeting, /set up a meeting/);
+  assert.equal(run.svc.handleMoqOffer({ callId: "m3", to: "+15550000000" }).status, 403);
+});

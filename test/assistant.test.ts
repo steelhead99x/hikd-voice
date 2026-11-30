@@ -1,0 +1,68 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import {
+  HIKD_CALENDAR_BOOK_URL,
+  HIKD_CALENDAR_SLOTS_URL,
+  PRODUCTION_LINE_BINDINGS,
+  productionTemplateForNumber,
+  resolveTemplateId,
+} from "../src/assistant/core.ts";
+import { BUILTIN_TEMPLATE_DIR, loadTemplates, parseNumberBindings, renderInstructions } from "../src/templates/index.ts";
+
+test("every production line uses the shared booking core and keeps its role", () => {
+  const templates = loadTemplates();
+  assert.equal(resolveTemplateId("ranch-desk"), "moq-pro");
+  assert.equal(templates.get("ranch-desk"), templates.get("moq-pro"));
+
+  const bindings = parseNumberBindings(
+    "+16285611999=ranch-desk,+12138741086=job-assistant,+16615420572=meeting-watch,+17472917012=night-operator",
+  );
+  assert.equal(bindings.get("+16285611999"), "moq-pro");
+
+  for (const line of PRODUCTION_LINE_BINDINGS) {
+    const t = templates.get(line.templateId);
+    assert.ok(t, line.templateId);
+    const prompt = renderInstructions(t!, {
+      ownerName: "KD",
+      ownerShort: "KD",
+      agentName: t!.agentName ?? "Sam",
+      maxTurnWords: "45",
+    });
+    assert.match(prompt, /write "KD" exactly that way/);
+    assert.match(prompt, /That's one for KD directly, I can pass the question along/);
+    assert.match(prompt, /Do not say \"interview/);
+    assert.match(prompt, /Never say "Google,/);
+    assert.match(prompt, /# Line role/);
+    assert.match(prompt, /get_available_times/);
+    assert.ok(t!.tools.includes("book_meeting"));
+    assert.ok(t!.tools.includes("get_available_times"));
+    assert.equal(productionTemplateForNumber(line.e164)?.templateId, line.templateId);
+  }
+
+  const ranch = renderInstructions(templates.get("moq-pro")!, { ownerName: "KD", ownerShort: "KD", agentName: "Sam", maxTurnWords: "45" });
+  assert.match(ranch, /Ranch Desk/);
+  assert.match(ranch, /feeder/);
+  const job = renderInstructions(templates.get("job-assistant")!, { ownerName: "KD", ownerShort: "KD", agentName: "Alex", maxTurnWords: "45" });
+  assert.match(job, /Job Assistant/);
+  const watch = renderInstructions(templates.get("meeting-watch")!, { ownerName: "KD", ownerShort: "KD", agentName: "Jules", maxTurnWords: "45" });
+  assert.match(watch, /Meeting Watch/);
+  const night = renderInstructions(templates.get("night-operator")!, { ownerName: "KD", ownerShort: "KD", agentName: "Riley", maxTurnWords: "45" });
+  assert.match(night, /Night Operator/);
+});
+
+test("the hikd overlay sets the spoken name to KD", () => {
+  const overlay = join(BUILTIN_TEMPLATE_DIR, "../overlays/hikd");
+  const t = loadTemplates([BUILTIN_TEMPLATE_DIR, overlay]).get("job-assistant")!;
+  assert.equal(t.ownerName, "KD");
+  assert.equal(t.ownerShort, "KD");
+  assert.deepEqual(t.voices, ["af_heart"]);
+  const prompt = renderInstructions(t, { ownerName: t.ownerName, ownerShort: t.ownerShort, agentName: "Alex", maxTurnWords: "45" });
+  assert.doesNotMatch(prompt, /\{ownerShort\}|\{ownerName\}/);
+  assert.match(prompt, /I'm KD's assistant/);
+});
+
+test("production calendar URLs match the Telnyx assistant webhooks", () => {
+  assert.equal(HIKD_CALENDAR_SLOTS_URL, "https://uc.hikd.ai/webhooks/telnyx/assistant/slots");
+  assert.equal(HIKD_CALENDAR_BOOK_URL, "https://uc.hikd.ai/webhooks/telnyx/assistant/book");
+});

@@ -11,6 +11,12 @@ Pilot **Night Operator** and **Job Assistant** together. Night Operator tests wh
 | Ranch Desk | Emulator audio and intake work. Tests cover feeder proposal, readback and confirmation against a mock endpoint. Yard status reports backend availability only. | Start with a device simulator that records commands. Check target, duplicate handling, schedule limits and cancellation. Require operator-controlled authorization at the backend before connecting an actuator. |
 | Meeting Watch | Emulator audio and meeting-support intake work. | Deliver intake to a staging recipient. A meeting participant product also needs an authenticated room adapter, room-scoped access, visible join/leave state, and a test that access revocation ends participation. |
 
+## Shared assistant and transports
+
+Every line runs the same assistant core (`src/assistant/core.ts`): the KD's Assistant booking flow, confirmation rules, and recruiter guardrails. `templates/<id>/` holds only the persona (Ranch Desk, Job Assistant, Meeting Watch, Night Operator). `overlays/hikd` sets the spoken name to KD for production.
+
+Admission is transport-agnostic (`src/transport/`). The Telnyx adapter maps Call Control events onto that path (already served at `POST /telnyx/webhook`). The moq.pro adapter uses the same number-to-persona map and a loopback media pair for tests. Hosted moq.pro / Pipecat track I/O is still stubbed; `MOQ_MIRROR_URL` remains rejected at startup because the encrypted mirror adapter is not wired.
+
 ## Runtime ownership
 
 1. The HTTP service verifies carrier events, selects the destination's template and admits its media socket. Each process owns its active call map, event cache and stream-token ledger. Keep a pilot on one instance. Multiple replicas need routing that sends each webhook and socket for a call to its owner, or coordinated call state.

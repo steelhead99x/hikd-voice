@@ -362,7 +362,7 @@ test("Meeting Watch submits confirmed meeting support intake through the note si
       },
     },
   }), new Set(["take_message", "end_call", "book_meeting"]));
-  assert.equal(workflow.tools.book_meeting, undefined);
+  assert.ok(workflow.tools.book_meeting);
   assert.match((await confirm(workflow, "I cannot join my meeting. Can you help me live a message?", 1)) ?? "", /take a message about the meeting/);
   await run(workflow.tools.take_message, {
     name: "Jordan Lee", reason: "The attendee could not join the meeting", callbackNumber: "212-555-0102",

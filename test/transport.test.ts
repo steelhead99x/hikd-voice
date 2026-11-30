@@ -1,0 +1,89 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { RateLimiter } from "../src/security/rate-limit.ts";
+import { admitCall } from "../src/transport/admit.ts";
+import {
+  admitMoqOffer,
+  createMoqLoopbackPair,
+  parseMoqControl,
+  pcmFromBase64,
+  pcmToBase64,
+} from "../src/transport/moq.ts";
+import { admitTelnyxEvent, incomingFromTelnyxEvent } from "../src/transport/telnyx.ts";
+import type { AdmitPolicy } from "../src/transport/admit.ts";
+
+function policy(extra: Partial<AdmitPolicy> = {}): AdmitPolicy {
+  const limiter = new RateLimiter(3);
+  const bindings = new Map([
+    ["+16285611999", "moq-pro"],
+    ["+12138741086", "job-assistant"],
+    ["+16615420572", "meeting-watch"],
+    ["+17472917012", "night-operator"],
+  ]);
+  return {
+    allowedDestinations: new Set(),
+    allowedNumbers: new Set(bindings.keys()),
+    templateFor: (to) => (to && bindings.get(to)) || "job-assistant",
+    activeCalls: 0,
+    maxConcurrentCalls: 4,
+    takeCallerSlot: (from) => limiter.take(from),
+    ...extra,
+  };
+}
+
+test("Telnyx and moq.pro admit the same persona for the same destination", () => {
+  const p = policy();
+  const telnyx = admitTelnyxEvent(p, {
+    eventType: "call.initiated",
+    direction: "incoming",
+    callControlId: "tx-1",
+    from: "+12125550100",
+    to: "+16285611999",
+  });
+  const moq = admitMoqOffer(p, { callId: "mq-1", from: "+12125550100", to: "+16285611999" });
+  assert.equal(telnyx.ok, true);
+  assert.equal(moq.ok, true);
+  if (telnyx.ok && moq.ok) {
+    assert.equal(telnyx.templateId, "moq-pro");
+    assert.equal(moq.templateId, "moq-pro");
+    assert.equal(telnyx.call.transport, "telnyx");
+    assert.equal(moq.call.transport, "moq");
+  }
+
+  assert.equal(admitMoqOffer(p, { callId: "x", to: "+15550000000" }).ok, false);
+  assert.equal(incomingFromTelnyxEvent({ eventType: "call.hangup", callControlId: "tx-1" } as never), undefined);
+});
+
+test("shared admission rejects allowlisted, busy, and rate-limited callers on both transports", () => {
+  const limited = policy({ maxConcurrentCalls: 0 });
+  assert.equal(admitCall(limited, { transport: "telnyx", callId: "1", to: "+12138741086" }).reason, "busy");
+
+  const p = policy();
+  for (let i = 0; i < 3; i++) assert.equal(admitMoqOffer(p, { callId: `c${i}`, from: "+12125550999", to: "+12138741086" }).ok, true);
+  assert.deepEqual(admitMoqOffer(p, { callId: "c3", from: "+12125550999", to: "+12138741086" }), { ok: false, reason: "rate_limited" });
+});
+
+test("the moq.pro loopback carries audio and hangup without a hosted relay", async () => {
+  const frames: number[] = [];
+  const ended: string[] = [];
+  const { assistant, caller } = createMoqLoopbackPair({
+    transport: "moq",
+    callId: "loop-1",
+    to: "+12138741086",
+  });
+  assistant.onAudio((frame) => frames.push(frame.pcm16[0]!));
+  caller.onEnded((reason) => ended.push(reason));
+  const pcm = new Int16Array([12, 24, 36]);
+  await caller.sendAudio({ pcm16: pcm, sampleRate: 16000, timestampMs: 1 });
+  await assistant.sendHangup("done");
+  assert.deepEqual(frames, [12]);
+  assert.deepEqual(ended, ["done"]);
+
+  const msg = parseMoqControl({
+    type: "session.offer",
+    callId: "loop-1",
+    to: "+12138741086",
+  });
+  assert.equal(msg?.type, "session.offer");
+  assert.deepEqual(pcmFromBase64(pcmToBase64(pcm)), pcm);
+});

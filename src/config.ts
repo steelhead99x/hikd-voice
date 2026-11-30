@@ -1,3 +1,4 @@
+import { parseNumberBindings } from "./templates/index.ts";
 /**
  * Configuration, from environment variables only. See .env.example for every key.
  * Nothing here has a real default for a secret, a phone number or a hostname.
@@ -61,6 +62,8 @@ export interface Config {
     maxUtteranceMs: number;
   };
   moqMirror?: { url: string; token?: string; prefix: string };
+  /** When set, POST /moq/offer is enabled and must send this as x-moq-offer-secret. */
+  moqOfferSecret?: string;
   templates: { dirs: string[]; numberBindings: Map<string, string>; defaultId: string };
   /** Global tool allowlist, intersected with each template's tool list. */
   allowedTools: Set<string>;
@@ -73,6 +76,7 @@ export interface Config {
   logLevel: "debug" | "info" | "warn" | "error";
   logTranscripts: boolean;
 }
+
 
 export class ConfigError extends Error {}
 
@@ -216,13 +220,14 @@ export function loadConfig(env: Env = process.env): Config {
           prefix: env.MOQ_MIRROR_PREFIX ?? "phone",
         }
       : undefined,
+    moqOfferSecret: env.MOQ_OFFER_SECRET?.trim() || undefined,
     templates: {
       dirs: (env.TEMPLATE_DIRS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-      numberBindings: parseBindings(env.NUMBER_TEMPLATES),
+      numberBindings: parseNumberBindings(env.NUMBER_TEMPLATES),
       defaultId: env.DEFAULT_TEMPLATE ?? "job-assistant",
     },
     allowedTools: new Set(
-      (env.ALLOWED_TOOLS ?? "get_available_times,book_meeting,take_message,area_code_info,caller_lookup,caller_profile,end_call")
+      (env.ALLOWED_TOOLS ?? "get_available_times,book_meeting,take_message,area_code_info,caller_lookup,caller_profile,end_call,feed_once,feed_every,feed_cancel,watch_yard")
         .split(",").map((s) => s.trim()).filter(Boolean),
     ),
     memory: {
@@ -263,14 +268,3 @@ export function loadConfig(env: Env = process.env): Config {
   };
 }
 
-function parseBindings(raw: string | undefined): Map<string, string> {
-  const m = new Map<string, string>();
-  for (const pair of (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
-    const [num, id] = pair.split("=").map((s) => s.trim());
-    if (!num || !id || !/^\+\d{6,15}$/.test(num) || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) {
-      throw new ConfigError("NUMBER_TEMPLATES must look like +15551230000=template-id");
-    }
-    m.set(num, id);
-  }
-  return m;
-}

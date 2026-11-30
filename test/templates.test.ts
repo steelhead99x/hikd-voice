@@ -58,7 +58,8 @@ test("the four built-in agent templates can be bound independently", () => {
     assert.ok(template);
     assert.ok(template.tools.includes("take_message"));
     assert.ok(template.tools.includes("end_call"));
-    if (id !== "job-assistant") assert.ok(!template.tools.includes("book_meeting"));
+    assert.ok(template.tools.includes("book_meeting"));
+    assert.ok(template.tools.includes("get_available_times"));
     assert.doesNotMatch(template.instructions + JSON.stringify(template), /https?:\/\/|\+1\d{10}/);
     return template.description;
   });

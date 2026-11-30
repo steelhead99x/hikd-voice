@@ -2,6 +2,7 @@
  * The deployable service: one HTTP server with
  *   POST /telnyx/webhook   Telnyx Call Control events (Ed25519-verified)
  *   GET  /telnyx/media     WebSocket upgrade for the bidirectional media stream (per-call token)
+ *   POST /moq/offer        MoQ session offer (in-process admission; hosted media still stubbed)
  *   GET  /healthz          liveness
  * Or embed it: `createVoiceService(cfg).handleWebhook(...)` / `.handleUpgrade(...)` from your own server.
  */
@@ -25,6 +26,8 @@ import { TelnyxClient } from "./telnyx/client.ts";
 import { TelephonyCodec } from "./telnyx/codec.ts";
 import { parseMediaFrame, parseWebhook, type CallEvent } from "./telnyx/events.ts";
 import { fill, loadTemplates, BUILTIN_TEMPLATE_DIR, pickRandom, renderInstructions, type Template } from "./templates/index.ts";
+import { admitMoqOffer } from "./transport/moq.ts";
+import { instructionVars } from "./assistant/core.ts";
 import { buildTools } from "./tools/index.ts";
 import { OpenAICompatibleVoice } from "./voice/openai-compatible.ts";
 
@@ -51,6 +54,7 @@ export interface VoiceServiceOptions {
 
 export interface VoiceService {
   handleWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): Promise<{ status: number; body: string }>;
+  handleMoqOffer(offer: { callId: string; from?: string; to?: string }): { status: number; body: string };
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
   listen(): Promise<Server>;
   close(): Promise<void>;
@@ -203,7 +207,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       area ? `Caller's area code is in ${area.regionName}${area.city ? ` (${area.city})` : ""}; their local time is about ${localTime(area.timeZone)} (${area.timeZone}).` : "Caller's location is unknown.",
       `Owner's time zone: ${t.businessTimeZone}. It is ${localTime(t.businessTimeZone)} there.`,
     ];
-    const vars = { agentName, ownerName: t.ownerName, maxTurnWords: String(t.maxTurnWords) };
+    const vars = instructionVars({ agentName, ownerName: t.ownerName, ownerShort: t.ownerShort, maxTurnWords: t.maxTurnWords });
     let session: CallSession | undefined;
     const { tools, completeConfirmation, preferredTool } = buildTools(
       {
@@ -340,6 +344,40 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     });
   }
 
+
+  function handleMoqOffer(offer: { callId: string; from?: string; to?: string }): { status: number; body: string } {
+    const decision = admitMoqOffer({
+      allowedDestinations: new Set(),
+      allowedNumbers: cfg.security.allowedNumbers,
+      templateFor: (to) => (to && cfg.templates.numberBindings.get(to)) || cfg.templates.defaultId,
+      activeCalls: calls.size,
+      maxConcurrentCalls: cfg.security.maxConcurrentCalls,
+      takeCallerSlot: (from) => limiter.take(from),
+    }, offer);
+    if (!decision.ok) {
+      const status = decision.reason === "not_allowed" || decision.reason === "unknown_destination" ? 403 : 429;
+      return { status, body: decision.reason };
+    }
+    const template = templates.get(decision.templateId)!;
+    const vars = instructionVars({
+      agentName: template.agentName ?? "the assistant",
+      ownerName: template.ownerName,
+      ownerShort: template.ownerShort,
+      maxTurnWords: template.maxTurnWords,
+    });
+    return {
+      status: 200,
+      body: JSON.stringify({
+        ok: true,
+        transport: "moq",
+        callId: offer.callId,
+        templateId: template.id,
+        tools: template.tools,
+        greeting: fill(template.greeting, vars),
+      }),
+    };
+  }
+
   let server: Server | undefined;
   return {
     templates,
@@ -347,6 +385,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       return calls.size;
     },
     handleWebhook,
+    handleMoqOffer,
     handleUpgrade,
     async listen() {
       server = createServer((req, res) => {
@@ -378,6 +417,29 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   async function route(req: IncomingMessage, res: ServerResponse) {
     const path = new URL(req.url ?? "/", "http://local").pathname;
     if (req.method === "GET" && path === "/healthz") return send(res, 200, "ok");
+    if (req.method === "POST" && path === "/moq/offer") {
+      if (!cfg.moqOfferSecret) return send(res, 404, "not found");
+      const offered = header(req.headers, "x-moq-offer-secret");
+      if (offered !== cfg.moqOfferSecret) return send(res, 401, "unauthorized");
+      const chunks: Buffer[] = [];
+      let n = 0;
+      for await (const c of req as AsyncIterable<Buffer>) {
+        n += c.length;
+        if (n > MAX_BODY) return send(res, 413, "too large");
+        chunks.push(c);
+      }
+      let offer: { callId: string; from?: string; to?: string };
+      try {
+        offer = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { callId: string; from?: string; to?: string };
+        if (!offer?.callId) return send(res, 400, "bad json");
+      } catch {
+        return send(res, 400, "bad json");
+      }
+      const r = handleMoqOffer(offer);
+      res.writeHead(r.status, { "content-type": r.status === 200 ? "application/json; charset=utf-8" : "text/plain; charset=utf-8", "cache-control": "no-store" });
+      res.end(r.body);
+      return;
+    }
     if (req.method === "POST" && path === "/telnyx/webhook") {
       const chunks: Buffer[] = [];
       let n = 0;
