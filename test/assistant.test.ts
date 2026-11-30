@@ -33,7 +33,7 @@ test("all production lines use the same KD assistant context", () => {
       maxTurnWords: "45",
     });
     assert.match(prompt, /write "KD" exactly that way/);
-    assert.match(prompt, /That's one for KD directly, I can pass the question along/);
+    assert.match(prompt, /That's a question for him directly\. I can pass it along/);
     assert.match(prompt, /Do not say \"interview/);
     assert.match(prompt, /Never say "Google,/);
     assert.match(prompt, /Caller's name first/);
