@@ -4,19 +4,41 @@
   "description": "Answers calls for a professional, books meetings on their calendar and takes clean callback notes.",
   "ownerName": "the owner",
   "businessTimeZone": "America/Los_Angeles",
-  "voices": ["af_heart", "af_bella", "af_nicole", "am_michael", "am_adam", "bf_emma", "bm_george"],
-  "tools": ["get_available_times", "book_meeting", "take_message", "area_code_info", "caller_lookup", "caller_profile", "end_call"],
-  "greeting": "Hi, thanks for calling {ownerName}'s line. This is {agentName}, {ownerName}'s assistant. How can I help?",
-  "returningGreeting": "Hi{callerFirstNameComma} thanks for calling back. This is {agentName}, {ownerName}'s assistant. How can I help today?",
+  "voices": [
+    "af_heart",
+    "af_bella",
+    "af_nicole",
+    "am_michael",
+    "am_adam",
+    "bf_emma",
+    "bm_george"
+  ],
+  "tools": [
+    "get_available_times",
+    "book_meeting",
+    "take_message",
+    "area_code_info",
+    "caller_lookup",
+    "caller_profile",
+    "end_call"
+  ],
+  "greeting": "Hi, this is the assistant on this line. May I have your name?",
+  "returningGreeting": "Hi{callerFirstNameComma} thanks for calling back. This is the assistant on this line. May I confirm your name?",
   "closing": "Thanks for calling. Have a good day.",
   "maxCallSeconds": 600,
   "maxTurnWords": 45,
   "memory": {
     "lastMessages": 16,
-    "semanticRecall": { "topK": 3, "messageRange": 1 },
+    "semanticRecall": {
+      "topK": 3,
+      "messageRange": 1
+    },
     "workingMemory": true,
     "observationalMemory": true,
     "retentionDays": 180
   },
-  "avatar": { "provider": "none", "pool": [] }
+  "avatar": {
+    "provider": "none",
+    "pool": []
+  }
 }

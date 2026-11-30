@@ -2,6 +2,7 @@
  * The deployable service: one HTTP server with
  *   POST /telnyx/webhook   Telnyx Call Control events (Ed25519-verified)
  *   GET  /telnyx/media     WebSocket upgrade for the bidirectional media stream (per-call token)
+ *   POST /moq/offer        MoQ session offer (in-process admission; hosted media still stubbed)
  *   GET  /healthz          liveness
  * Or embed it: `createVoiceService(cfg).handleWebhook(...)` / `.handleUpgrade(...)` from your own server.
  */
@@ -10,7 +11,10 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Memory } from "@mastra/memory";
 import { createCallAgent, llmProviderOptions } from "./agent/index.ts";
+import { createPipecatTurnAgent } from "./agent/pipecat.ts";
+import { parseFrameworkBindings, type AssistantFramework } from "./assistant/frameworks.ts";
 import { loadAudioCore, type AudioCore } from "./audio/core.ts";
+import { recordingOutbox } from "./voice/recording.ts";
 import { CalendarClient } from "./calendar/client.ts";
 import type { Config } from "./config.ts";
 import { areaCodeInfo, localTime, normalizeNanp } from "./lookup/area-code.ts";
@@ -24,7 +28,10 @@ import { CallSession, type TurnTiming } from "./session/call.ts";
 import { TelnyxClient } from "./telnyx/client.ts";
 import { TelephonyCodec } from "./telnyx/codec.ts";
 import { parseMediaFrame, parseWebhook, type CallEvent } from "./telnyx/events.ts";
-import { fill, loadTemplates, BUILTIN_TEMPLATE_DIR, pickRandom, renderInstructions, type Template } from "./templates/index.ts";
+import { fill, loadTemplates, templateSearchDirs, pickRandom, renderInstructions, type Template } from "./templates/index.ts";
+import { admitMoqOffer } from "./transport/moq.ts";
+import { instructionVars } from "./assistant/core.ts";
+import { createScreening } from "./assistant/screening.ts";
 import { buildTools } from "./tools/index.ts";
 import { OpenAICompatibleVoice } from "./voice/openai-compatible.ts";
 
@@ -35,6 +42,7 @@ interface PendingCall {
   from?: string;
   to?: string;
   template: Template;
+  framework: AssistantFramework;
   expires: ReturnType<typeof setTimeout>;
   session?: CallSession;
   socket?: WebSocket;
@@ -51,6 +59,7 @@ export interface VoiceServiceOptions {
 
 export interface VoiceService {
   handleWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): Promise<{ status: number; body: string }>;
+  handleMoqOffer(offer: { callId: string; from?: string; to?: string }): { status: number; body: string };
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
   listen(): Promise<Server>;
   close(): Promise<void>;
@@ -66,10 +75,22 @@ const header = (h: Record<string, string | string[] | undefined>, k: string) => 
 export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}): VoiceService {
   if (cfg.moqMirror) throw new Error("MOQ_MIRROR_URL requires an encrypted media adapter. This service has no mirror adapter wired.");
   const log = opts.log ?? jsonLogger({ level: cfg.logLevel, logTranscripts: cfg.logTranscripts });
+  const recordings = cfg.recording ? recordingOutbox(cfg.recording, log) : undefined;
   const telnyx = opts.telnyx ?? new TelnyxClient(cfg.telnyx.apiKey, cfg.telnyx.apiBase, opts.fetch);
-  const templates = loadTemplates([BUILTIN_TEMPLATE_DIR, ...cfg.templates.dirs]);
+  const templates = loadTemplates(templateSearchDirs(cfg.templates.dirs));
   if (!templates.has(cfg.templates.defaultId)) throw new Error(`DEFAULT_TEMPLATE ${cfg.templates.defaultId} not found`);
   for (const id of cfg.templates.numberBindings.values()) if (!templates.has(id)) throw new Error(`NUMBER_TEMPLATES: unknown template ${id}`);
+  const frameworkBindings = cfg.frameworks?.numberBindingsRaw ? parseFrameworkBindings(cfg.frameworks.numberBindingsRaw, false) : undefined;
+  if (frameworkBindings) {
+    if (!cfg.security.allowedNumbers.size || [...cfg.security.allowedNumbers].some(number => !frameworkBindings.has(number))) {
+      throw new Error("Explicit phone framework routing requires a framework for every allowed number");
+    }
+    const paired = [...cfg.security.allowedNumbers].some(number => frameworkBindings.get(number) === "pipecat");
+    if (paired && !cfg.frameworks?.pipecatAgent) throw new Error("Pipecat phone routes require PIPECAT_AGENT_URL");
+    if (paired && new Set([...cfg.security.allowedNumbers].map(number => templateFor(number).id)).size !== 1) {
+      throw new Error("Paired phone frameworks must share one assistant template");
+    }
+  }
   let memory: Memory | undefined = opts.memory;
   const getMemory = () => (memory ??= createMemory(cfg));
   const calendar = cfg.calendar ? new CalendarClient({ ...cfg.calendar, fetch: opts.fetch }) : undefined;
@@ -126,6 +147,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
           from: ev.from,
           to: ev.to,
           template,
+          framework: (ev.to && frameworkBindings?.get(ev.to)) || "mastra",
           expires: setTimeout(() => {
             removeCall(call);
             void telnyx.hangup(call.callControlId).catch(() => {});
@@ -139,7 +161,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
           url.searchParams.set("call", ev.callControlId);
           url.searchParams.set("token", token);
           await telnyx.answer(ev.callControlId, { streamUrl: url.toString(), encoding: cfg.telnyx.encoding, sampleRate: cfg.telnyx.sampleRate });
-          log("info", "answered", { call: cid, template: template.id });
+          log("info", "answered", { call: cid, template: template.id, framework: call.framework });
         } catch (err) {
           removeCall(call);
           log("error", "answer failed", { call: cid, err: String((err as Error).message) });
@@ -190,7 +212,8 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   async function startSession(call: PendingCall, ws: WebSocket): Promise<CallSession> {
     const t = call.template;
     const core = await getCore();
-    const mem = getMemory();
+    const sharedHistoryLimit = cfg.frameworks?.pipecatAgent ? t.memory.lastMessages : undefined;
+    const mem = sharedHistoryLimit ? undefined : getMemory();
     const caller = call.from ? normalizeNanp(call.from) ?? (/^\+\d{6,15}$/.test(call.from) ? call.from : undefined) : undefined;
     const thread = `call_${crypto.randomUUID()}`;
     // A signed carrier event authenticates the event source, not the caller's identity.
@@ -203,8 +226,10 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       area ? `Caller's area code is in ${area.regionName}${area.city ? ` (${area.city})` : ""}; their local time is about ${localTime(area.timeZone)} (${area.timeZone}).` : "Caller's location is unknown.",
       `Owner's time zone: ${t.businessTimeZone}. It is ${localTime(t.businessTimeZone)} there.`,
     ];
-    const vars = { agentName, ownerName: t.ownerName, maxTurnWords: String(t.maxTurnWords) };
+    const vars = instructionVars({ agentName, ownerName: t.ownerName, ownerShort: t.ownerShort, maxTurnWords: t.maxTurnWords });
+    if (cfg.agent.bookingPageSpoken) vars.bookingPageSpoken = cfg.agent.bookingPageSpoken;
     let session: CallSession | undefined;
+    const screening = createScreening(cfg.callerNameBlacklist);
     const { tools, completeConfirmation, preferredTool } = buildTools(
       {
         template: t,
@@ -220,10 +245,14 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         readBookingProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
         readFeederProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
         readMessageProposal: (turn, text, onPlayed) => session?.queueConfirmationReadback(turn, text, onPlayed),
+        screening,
       },
       cfg.allowedTools,
     );
-    const agent = createCallAgent({ cfg, name: agentName, instructions: renderInstructions(t, vars, ctxLines.join("\n")), tools, memory: mem });
+    const instructions = renderInstructions(t, vars, ctxLines.join("\n"));
+    const agent = call.framework === "pipecat"
+      ? createPipecatTurnAgent(cfg.frameworks!.pipecatAgent!, instructions, tools)
+      : createCallAgent({ cfg, name: agentName, instructions, tools, memory: mem });
     const voice = new OpenAICompatibleVoice({
       listening: { ...cfg.stt, language: cfg.stt.language },
       speech: { ...cfg.tts, voice: voiceName },
@@ -241,10 +270,12 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       codec,
       voice,
       agent,
+      sharedHistoryLimit,
       completeConfirmation,
       preferredTool,
       memory: { thread, resource, options: memoryOptions(t.memory, cfg) },
       providerOptions: llmProviderOptions(cfg),
+      screening,
       speaker: voiceName,
       greeting,
       closing: fill(t.closing, vars),
@@ -258,7 +289,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
         opts.onTurn?.(call.callControlId, timing);
       },
     });
-    log("info", "session started", { call: cid, template: t.id, voice: voiceName });
+    log("info", "session started", { call: cid, template: t.id, framework: call.framework, voice: voiceName });
     return session;
   }
 
@@ -340,6 +371,40 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     });
   }
 
+
+  function handleMoqOffer(offer: { callId: string; from?: string; to?: string }): { status: number; body: string } {
+    const decision = admitMoqOffer({
+      allowedDestinations: new Set(),
+      allowedNumbers: cfg.security.allowedNumbers,
+      templateFor: (to) => (to && cfg.templates.numberBindings.get(to)) || cfg.templates.defaultId,
+      activeCalls: calls.size,
+      maxConcurrentCalls: cfg.security.maxConcurrentCalls,
+      takeCallerSlot: (from) => limiter.take(from),
+    }, offer);
+    if (!decision.ok) {
+      const status = decision.reason === "not_allowed" || decision.reason === "unknown_destination" ? 403 : 429;
+      return { status, body: decision.reason };
+    }
+    const template = templates.get(decision.templateId)!;
+    const vars = instructionVars({
+      agentName: template.agentName ?? "the assistant",
+      ownerName: template.ownerName,
+      ownerShort: template.ownerShort,
+      maxTurnWords: template.maxTurnWords,
+    });
+    return {
+      status: 200,
+      body: JSON.stringify({
+        ok: true,
+        transport: "moq",
+        callId: offer.callId,
+        templateId: template.id,
+        tools: template.tools,
+        greeting: fill(template.greeting, vars),
+      }),
+    };
+  }
+
   let server: Server | undefined;
   return {
     templates,
@@ -347,6 +412,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       return calls.size;
     },
     handleWebhook,
+    handleMoqOffer,
     handleUpgrade,
     async listen() {
       server = createServer((req, res) => {
@@ -371,6 +437,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     async close() {
       for (const c of calls.values()) removeCall(c);
       wss.close();
+      await recordings?.close();
       await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
     },
   };
@@ -378,6 +445,29 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   async function route(req: IncomingMessage, res: ServerResponse) {
     const path = new URL(req.url ?? "/", "http://local").pathname;
     if (req.method === "GET" && path === "/healthz") return send(res, 200, "ok");
+    if (req.method === "POST" && path === "/moq/offer") {
+      if (!cfg.moqOfferSecret) return send(res, 404, "not found");
+      const offered = header(req.headers, "x-moq-offer-secret");
+      if (offered !== cfg.moqOfferSecret) return send(res, 401, "unauthorized");
+      const chunks: Buffer[] = [];
+      let n = 0;
+      for await (const c of req as AsyncIterable<Buffer>) {
+        n += c.length;
+        if (n > MAX_BODY) return send(res, 413, "too large");
+        chunks.push(c);
+      }
+      let offer: { callId: string; from?: string; to?: string };
+      try {
+        offer = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { callId: string; from?: string; to?: string };
+        if (!offer?.callId) return send(res, 400, "bad json");
+      } catch {
+        return send(res, 400, "bad json");
+      }
+      const r = handleMoqOffer(offer);
+      res.writeHead(r.status, { "content-type": r.status === 200 ? "application/json; charset=utf-8" : "text/plain; charset=utf-8", "cache-control": "no-store" });
+      res.end(r.body);
+      return;
+    }
     if (req.method === "POST" && path === "/telnyx/webhook") {
       const chunks: Buffer[] = [];
       let n = 0;

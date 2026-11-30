@@ -4,17 +4,19 @@
   "agentName": "Riley",
   "description": "Collects after-hours callback requests and labels urgent operational incidents.",
   "ownerName": "the owner",
-  "businessTimeZone": "UTC",
+  "businessTimeZone": "America/Los_Angeles",
   "voices": [
     "af_heart",
     "am_adam",
     "bf_emma"
   ],
   "tools": [
+    "get_available_times",
+    "book_meeting",
     "take_message",
     "end_call"
   ],
-  "greeting": "Hi, this is {agentName} at the Night Operator. How can I help?",
+  "greeting": "Hi, this is the assistant at the Night Operator. May I have your name?",
   "closing": "Thanks for calling. Goodbye.",
   "memory": {
     "lastMessages": 16,

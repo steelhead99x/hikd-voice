@@ -67,6 +67,27 @@ test("signed call destinations select each built-in persona independently", asyn
   assert.equal(run.actions.filter(({ action }) => action === "answer").length, 4);
 });
 
+test("four signed numbers select two frameworks with a common assistant template", async (t) => {
+  const numbers = ["+12025550101", "+12025550102", "+12025550103", "+12025550104"];
+  const frameworks = ["mastra", "mastra", "pipecat", "pipecat"];
+  const env = {
+    ALLOWED_NUMBERS: numbers.join(","),
+    PIPECAT_AGENT_URL: "ws://127.0.0.1:17865/agent",
+    PIPECAT_AGENT_TOKEN: "test-credential-for-native-pipecat".repeat(2),
+    NUMBER_FRAMEWORKS: numbers.map((number, index) => `${number}=${frameworks[index]}`).join(","),
+    NUMBER_TEMPLATES: numbers.map(number => `${number}=job-assistant`).join(","),
+  };
+  const run = await setup(env);
+  t.after(() => run.svc.close());
+  for (const [index, framework] of frameworks.entries()) {
+    const { raw, headers } = await run.signed(initiated(`paired-${index}`, numbers[index], `+1202555011${index}`));
+    assert.equal((await run.svc.handleWebhook(raw, headers)).status, 200);
+    await t.waitFor(() => assert.equal(run.actions.filter(({ action }) => action === "answer").length, index + 1));
+    await t.waitFor(() => assert.match(run.logs.at(-1) ?? "", new RegExp(`"template":"job-assistant","framework":"${framework}"`)));
+  }
+  await assert.rejects(setup({ ...env, NUMBER_TEMPLATES: `${numbers[2]}=night-operator` }), /must share one assistant template/);
+});
+
 test("unsigned, tampered and replayed webhooks are rejected", async () => {
   const { svc, signed, actions } = await setup();
   const { raw, headers } = await signed(initiated("c1"));
@@ -173,4 +194,25 @@ test("a reconnected media socket can start a session and is closed on carrier ha
   await svc.handleWebhook(hangup.raw, hangup.headers);
   await hungUp;
   assert.equal(svc.activeCalls, 0);
+});
+
+test("a moq.pro offer uses the same number-to-persona map as Telnyx", async () => {
+  const run = await setup({
+    ALLOWED_NUMBERS: "+16285611999,+12138741086",
+    NUMBER_TEMPLATES: "+16285611999=ranch-desk,+12138741086=job-assistant",
+  });
+  const ranch = JSON.parse(run.svc.handleMoqOffer({ callId: "m1", to: "+16285611999" }).body);
+  assert.equal(ranch.ok, true);
+  assert.equal(ranch.transport, "moq");
+  assert.equal(ranch.templateId, "moq-pro");
+  assert.ok(ranch.tools.includes("book_meeting"));
+  assert.ok(ranch.tools.includes("feed_once"));
+  assert.match(ranch.greeting, /Ranch Desk/);
+  assert.match(ranch.greeting, /May I have your name/);
+  assert.doesNotMatch(ranch.greeting, /\\bKyle\\b|\\bKD\\b/);
+  const job = JSON.parse(run.svc.handleMoqOffer({ callId: "m2", to: "+12138741086" }).body);
+  assert.equal(job.templateId, "job-assistant");
+  assert.match(job.greeting, /May I have your name/);
+  assert.doesNotMatch(job.greeting, /\\bKyle\\b|\\bKD\\b/);
+  assert.equal(run.svc.handleMoqOffer({ callId: "m3", to: "+15550000000" }).status, 403);
 });

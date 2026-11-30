@@ -8,6 +8,7 @@ import type { RequestContext } from "@mastra/core/request-context";
 import { consumeBookingConfirmation, setToolReply, turnNumber } from "../agent/turn.ts";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
+import type { Screening } from "../assistant/screening.ts";
 import { describeSlot, type CalendarClient, type Slot } from "../calendar/client.ts";
 import { areaCodeInfo, normalizeNanp } from "../lookup/area-code.ts";
 import { requestFeeder, type FeederAction } from "../lookup/feeder.ts";
@@ -31,9 +32,11 @@ export interface CallToolContext {
   readMessageProposal?: (turn: number, text: string, onPlayed: () => void) => void;
   readBookingProposal?: (turn: number, text: string, onPlayed: () => void) => void;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
+  screening?: Screening;
 }
 
 const EMAIL = z.string().trim().toLowerCase().email().max(254);
+const spokenCallbackNumber = /(?<!\d)(?:\+?1[ .-]?)?\(?\d[ .-]*\d[ .-]*\d\)?[, .-]*\d[ .-]*\d[ .-]*\d[, .-]*\d[ .-]*\d[ .-]*\d[ .-]*\d(?!\d)/;
 const bookingSchema = z.object({
   slotId: z.number().int(),
   startAt: z.number().int(),
@@ -58,7 +61,7 @@ function isCallbackConfirmation(text: string, note: CallbackMessage): boolean {
   const normalized = text.toLowerCase().replaceAll("’", "'").trim();
   const [first = "", ...rest] = normalized.split(/[.!?]+/).map((part) => part.trim()).filter(Boolean);
   if (rest.some((part) => !/^(?:(?:please|go ahead and) )?(?:save|leave|send) (?:the|that|this) (?:message|note)$|^go ahead and save that$/.test(part))) return false;
-  if (/^(?:yes(?:,? that is my name and number)?|that's right(?:,? both the name and number are correct)?|that's correct|correct)$/.test(first)) return true;
+  if (/^(?:(?:yes|yeah)(?:,? that is (?:my name and number|correct))?|that's right(?:,? both the name and number are correct)?|that's correct|correct)$/.test(first)) return true;
   const match = /^(.+) and (\+?[\d ()-]+) are both correct$/.exec(first);
   if (!match || match[1] !== note.name.toLowerCase()) return false;
   const digits = match[2]!.replace(/[^\d+]/g, "");
@@ -108,6 +111,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   let notes = 0;
   let attendeeName: string | undefined;
   let attendeeEmail: string | undefined;
+  let useIncomingCallback = false;
+  let callbackDraft: { callbackNumber?: string; reason?: string; priority: "normal" | "urgent"; turn: number } | undefined;
   let solicitation = false;
   let warned = false;
   const canUse = (name: ToolName) => ctx.template.tools.includes(name) && allowed.has(name);
@@ -115,18 +120,22 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   function preferredTool(transcript: string): "get_available_times" | undefined {
     if (!canUse("get_available_times") || solicitation ||
         /\b(?:no|never|don['’]t|do not|skip|already checked|changed my mind)\b/i.test(transcript)) return;
-    if (/\b(?:check|look|find|see)\b[^.!?]*\b(?:calendar|availability|openings?|open times?)\b/i.test(transcript)) {
+    if (/\b(?:check|look|find|see)\b[^.!?]*\b(?:calendar|availability|openings?|open times?|available (?:meeting |appointment )?times?)\b/i.test(transcript)) {
       return "get_available_times";
     }
     if (/\b(?:can|could|would|please)\b[^.!?]*\b(?:meet(?:ing)?|appointment|speak with)\b/i.test(transcript) &&
+        /\b(?:today|tomorrow|next week|next month)\b/i.test(transcript)) return "get_available_times";
+    if (/\b(?:like to|want to|need to) (?:book|schedule|arrange)\b[^.!?]*\b(?:meeting|appointment|call)\b/i.test(transcript) &&
         /\b(?:today|tomorrow|next week|next month)\b/i.test(transcript)) return "get_available_times";
     return undefined;
   }
 
   function queueBooking(input: Booking, turn: number) {
+    if (ctx.screening?.recordName(input.name).blacklisted || solicitation) return fail("caller_not_eligible");
     if (!ctx.readBookingProposal) return fail("booking_readback_unavailable");
     if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
-    const say = describeSlot(input, callerTz, ctx.template.businessTimeZone);
+    const offered = lastSlots.find(slot => slot.slotId === input.slotId && slot.startAt === input.startAt);
+    const say = offered?.spoken?.trim() || describeSlot(input, callerTz, ctx.template.businessTimeZone);
     const pending = { input, turn, played: false, operationId: crypto.randomUUID() };
     proposal = pending;
     ctx.readBookingProposal(
@@ -157,8 +166,9 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         return;
       }
       const slot = { slotId: input.slotId, startAt: r.startAt ?? input.startAt };
-      const say = describeSlot(slot, callerTz, ctx.template.businessTimeZone);
-      setToolReply(requestContext, `I've booked your meeting for ${say}.`);
+      const say = r.spoken?.trim() || describeSlot(slot, callerTz, ctx.template.businessTimeZone);
+      const invite = r.emailSent ? " A calendar invite with the meeting link was emailed to you." : "";
+      setToolReply(requestContext, `I've booked your meeting for ${say}.${invite}`);
     } catch {
       ctx.log?.("calendar submission outcome unknown", { operationId });
       setToolReply(requestContext, "I couldn’t verify whether the booking went through. Would you like me to take a message?");
@@ -202,6 +212,11 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         setToolReply(requestContext, "The feeder is unavailable right now. Would you like to leave a message?");
         return;
       }
+      if (ctx.template.tools.includes("watch_yard") && (!ctx.feeder || !allowed.has("watch_yard")) &&
+          /\b(?:check|show|watch|view|see)\b[^.!?]*\b(?:yard|paddock|camera)\b/i.test(transcript)) {
+        setToolReply(requestContext, "I can’t check the yard camera right now. Would you like to leave a message?");
+        return;
+      }
       if (turn === 1 && ctx.template.id === "meeting-watch" && canUse("take_message") &&
           /\b(?:cannot|can['’]t|couldn['’]t|unable to) join\b[^.!?]*\bmeeting\b/i.test(transcript)) {
         setToolReply(requestContext, "I can take a message about the meeting. What is the meeting name and your callback number?");
@@ -221,34 +236,146 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       const email = transcript.match(/\b[\w.+-]+(?:@| at )[\w.-]+(?:\.| dot )[a-z]{2,}\b/i)?.[0];
       const checkedEmail = EMAIL.safeParse(email?.replace(/ at /i, "@").replace(/ dot /ig, "."));
       if (checkedEmail.success) attendeeEmail = checkedEmail.data;
-      const introduction = transcript.replace(/^(?:(?:hi|hello|hey),?\s+)?(?:this is|i['’]m|i am|my name is) +/i, "");
-      const name = /^(\p{Lu}[\p{L}'’.-]+(?: +\p{Lu}[\p{L}'’.-]+){1,3}?)(?= from | here\b| calling\b|[.,]|$)/u.exec(introduction)?.[1];
-      if (name) attendeeName = name;
+      const introduced = /\b(?:this is|i['’]m|i am|my name is) +([^.!?]+)/i.exec(transcript)?.[1];
+      const person = /(?:^|[.!?]\s+)(\p{Lu}[\p{L}'’-]+(?: +\p{Lu}[\p{L}'’-]+){1,3}?)(?= from | here\b| calling\b|[.,]|$)/u;
+      const name = person.exec(introduced ?? transcript)?.[1];
+      if (name) {
+        attendeeName = name;
+        ctx.screening?.recordName(name);
+      }
+      attendeeName ??= ctx.screening?.state().callerName;
+      const callbackNumber = transcript.match(spokenCallbackNumber)?.[0]?.replace(/,/g, "");
+      const alternateCallback = /\b(?:number|line|phone) (?:i(?:['’]m| am) calling from (?:is|belongs to)|is|belongs to) (?:shared|reception|the office)\b/i.test(transcript) ||
+        /\b(?:use (?:a different|another|my own|my direct) (?:phone |callback )?(?:number|line)|(?:call|ring) me (?:at|on) (?:a different|another) (?:number|line))\b/i.test(transcript);
+      if (canUse("take_message") && alternateCallback) {
+        useIncomingCallback = false;
+        if (!callbackNumber) {
+          setToolReply(requestContext, attendeeName || callback?.input.name ? "What number should the owner call you back on?" :
+            "I can use a different callback number. May I have your name first?");
+          return;
+        }
+      }
+      if (!alternateCallback && /\b(?:use|call me (?:back )?(?:on|at)) (?:this number|the number i(?:['’]m| am) calling from)\b/i.test(transcript) &&
+          !/\b(?:no|never|don['’]t|do not)\b/i.test(transcript)) {
+        useIncomingCallback = true;
+      }
+      const previousDraft = callbackDraft?.turn === turn - 1 ? callbackDraft : undefined;
+      callbackDraft = undefined;
+      if (canUse("take_message") &&
+          (previousDraft || /\b(?:callback(?: request)?|call me|ring me|ring my|leave (?:a|this) (?:message|note)|pass on)\b/i.test(transcript)) &&
+          !/\b(?:no|never|don['’]t|do not|changed my mind)\b/i.test(transcript) && !preferredTool(transcript)) {
+        const reason = transcript.match(/\b(?:about|regarding|to discuss) ([^.!?,]{3,500})/i)?.[1]?.trim() ?? previousDraft?.reason;
+        const number = callbackNumber ?? previousDraft?.callbackNumber;
+        const priority = /\burgent\b/i.test(transcript) ? "urgent" : previousDraft?.priority ?? "normal";
+        if (reason) {
+          if (attendeeName && (number || useIncomingCallback)) {
+            queueMessage({ name: attendeeName, callbackNumber: number, reason, priority }, requestContext, signal);
+            if (hasPendingTurn(turn)) return;
+          } else {
+            callbackDraft = { callbackNumber: number, reason, priority, turn };
+            setToolReply(requestContext, attendeeName ? "What number should the owner call you back on?" : "May I have your name for the callback?");
+            return;
+          }
+        }
+      }
       if (canUse("book_meeting") && attendeeEmail && attendeeName && bookings < 2 &&
           !/\b(?:no|never|don['’]t|do not|changed my mind)\b/i.test(transcript) &&
-          /\b(?:choose|prefer|take|go with|works?)\b/i.test(transcript)) {
+          /\b(?:choose|prefer|take|go with|go for|works?)\b/i.test(transcript)) {
         const order = /\b(earlier|first|second|later|last)\b[^.!?]*\b(?:time|opening|slot)\b/i.exec(transcript)?.[1]?.toLowerCase();
         const slot = order === "earlier" || order === "first" ? lastSlots[0]
           : order === "second" ? lastSlots[1]
           : order === "later" || order === "last" ? lastSlots.at(-1) : undefined;
         if (slot && !booking && !pendingFeeder) {
-          queueBooking({ slotId: slot.slotId, startAt: slot.startAt, name: attendeeName, email: attendeeEmail, topic: "Meeting" }, turn);
+          const queued = queueBooking({ slotId: slot.slotId, startAt: slot.startAt, name: attendeeName, email: attendeeEmail, topic: "Meeting" }, turn);
+          if (!queued.ok && queued.reason === "caller_not_eligible") {
+            setToolReply(requestContext, ctx.screening?.deflectionSpeech() ?? "I can take a message for the office.");
+          }
+          return;
         }
+      }
+      if (preferredTool(transcript)) {
+        const day = transcript.match(/\b(?:today|tomorrow|next week|next month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i)?.[0];
+        const partOfDay = /\bmorning\b/i.test(transcript) ? "morning" : /\bafternoon\b/i.test(transcript) ? "afternoon" : undefined;
+        await lookupOpenings({ day, partOfDay }, requestContext);
       }
       return;
     }
     notes++;
     const { name, callbackNumber, reason, bestTime, priority } = callback.input;
+    const screened = name ? ctx.screening?.recordName(name) : ctx.screening?.state();
     const result = await sendNote(ctx.notes, {
       name, callbackNumber, reason, bestTime, priority, template: ctx.template.id, callerId: ctx.callerE164, at: new Date().toISOString(),
+      flagged: screened?.blacklisted || undefined,
+      flagReason: screened?.blacklisted ? "name_blacklist" : undefined,
     }, callback.operationId);
     if (result === "unknown") ctx.log?.("callback submission outcome unknown", { operationId: callback.operationId });
     const replies = {
-      accepted: `I've saved your message for ${ctx.template.ownerName}.`,
+      accepted: screened?.blacklisted
+        ? "I've saved your message for the office."
+        : `I've saved your message for ${ctx.template.ownerName}.`,
       rejected: "I couldn’t save your message. Would you like to try again?",
       unknown: "I couldn’t verify whether your message was saved.",
     };
     setToolReply(requestContext, replies[result]);
+  }
+
+  async function lookupOpenings({ day, partOfDay }: { day?: string; partOfDay?: "morning" | "afternoon" | "any" }, context?: RequestContext) {
+    const caller = ctx.screening?.state();
+    if (caller?.blacklisted) {
+      setToolReply(context, ctx.screening?.deflectionSpeech() ?? "I can take a message for the office.");
+      return fail("caller_not_eligible");
+    }
+    if (caller && !caller.nameCollected) {
+      setToolReply(context, "May I have your name before I check the calendar?");
+      return fail("caller_name_required");
+    }
+    if (solicitation) return fail("calendar_disabled_for_solicitation");
+    lastSlots = [];
+    if (!ctx.calendar) {
+      setToolReply(context, "I can’t access the calendar right now. I can take a message instead.");
+      return fail("calendar_not_configured");
+    }
+    try {
+      const { slots } = await ctx.calendar.slots();
+
+      const tz = callerTz ?? ctx.template.businessTimeZone;
+      const filtered = slots.filter((s) => matchesPreference(s, tz, day, partOfDay));
+      const pick = [...(filtered.length ? filtered : slots)].sort((a, b) => a.startAt - b.startAt).slice(0, 3);
+      lastSlots = pick;
+      const times = pick.map((s) => ({ slotId: s.slotId, startAt: s.startAt, say: s.spoken?.trim() || describeSlot(s, callerTz, ctx.template.businessTimeZone) }));
+      setToolReply(context, !times.length ? "I don’t see any open times. Would you like to leave a message?"
+        : `I have ${times.map(({ say }) => say).join(" or ")}. Which opening works for you?`);
+      return {
+        ok: true as const,
+        matchedPreference: filtered.length > 0,
+        times,
+      };
+    } catch {
+      setToolReply(context, "I can’t access the calendar right now. I can take a message instead.");
+      return fail("calendar_unavailable");
+    }
+  }
+
+  function queueMessage(input: z.output<typeof messageSchema>, context?: RequestContext, signal?: AbortSignal) {
+    if (input.name) ctx.screening?.recordName(input.name);
+    if (notes >= 3) return fail("message_limit_reached");
+    let callback = useIncomingCallback ? ctx.callerE164 : undefined;
+    if (input.callbackNumber) {
+      const suppliedNumber = input.callbackNumber.replace(/[\s().-]/g, "");
+      if (suppliedNumber.startsWith("+")) callback = suppliedNumber;
+      else if (/^\d+$/.test(suppliedNumber)) callback = normalizeNanp(suppliedNumber);
+      else return fail("need_callback_number");
+    }
+    if (!callback || !/^\+[1-9]\d{5,14}$/.test(callback)) return fail("need_callback_number");
+    const turn = turnNumber(context);
+    if (turn === undefined || signal?.aborted || !ctx.readMessageProposal) return fail("need_explicit_confirmation");
+    if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
+    const pending = { input: { ...input, callbackNumber: callback }, turn, played: false, operationId: crypto.randomUUID() };
+    message = pending;
+    const spokenNumber = callback.startsWith("+1") && callback.length === 12 ? callback.slice(2) : callback.slice(1);
+    const groups = spokenNumber.length === 10 ? [spokenNumber.slice(0, 3), spokenNumber.slice(3, 6), spokenNumber.slice(6)] : [spokenNumber];
+    ctx.readMessageProposal(turn, `I have ${input.name} at ${groups.map(group => [...group].join(" ")).join(", ")}. Is that correct?`, () => { pending.played = true; });
+    return { ok: true as const, status: "awaiting_confirmation" };
   }
 
   const all = {
@@ -261,31 +388,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         partOfDay: z.enum(["morning", "afternoon", "any"]).optional(),
       }),
       execute: async ({ day, partOfDay }, context) => {
-        if (solicitation) return fail("calendar_disabled_for_solicitation");
-        lastSlots = [];
-        if (!ctx.calendar) {
-          setToolReply(context?.requestContext, "I can’t access the calendar right now. I can take a message instead.");
-          return fail("calendar_not_configured");
-        }
-        try {
-          const { slots } = await ctx.calendar.slots();
-
-          const tz = callerTz ?? ctx.template.businessTimeZone;
-          const filtered = slots.filter((s) => matchesPreference(s, tz, day, partOfDay));
-          const pick = [...(filtered.length ? filtered : slots)].sort((a, b) => a.startAt - b.startAt).slice(0, 3);
-          lastSlots = pick;
-          const times = pick.map((s) => ({ slotId: s.slotId, startAt: s.startAt, say: describeSlot(s, callerTz, ctx.template.businessTimeZone) }));
-          setToolReply(context?.requestContext, !times.length ? "I don’t see any open times. Would you like to leave a message?"
-            : `I have ${times.map(({ say }) => say).join(" or ")}. Which opening works for you?`);
-          return {
-            ok: true as const,
-            matchedPreference: filtered.length > 0,
-            times,
-          };
-        } catch {
-          setToolReply(context?.requestContext, "I can’t access the calendar right now. I can take a message instead.");
-          return fail("calendar_unavailable");
-        }
+        return lookupOpenings({ day, partOfDay }, context?.requestContext);
       },
     }),
 
@@ -294,6 +397,11 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       description: "Prepare an offered meeting after the caller chooses a slot. The service reads it back and books it after a separate yes. Supply the exact slotId and startAt from the calendar.",
       inputSchema: bookingSchema,
       execute: async (input, context) => {
+        if (input.name) ctx.screening?.recordName(input.name);
+        if (ctx.screening?.state().blacklisted) {
+          setToolReply(context?.requestContext, ctx.screening.deflectionSpeech());
+          return fail("caller_not_eligible");
+        }
         if (!ctx.calendar) return fail("calendar_not_configured");
         if (bookings >= 2) return fail("booking_limit_reached");
         if (!lastSlots.some((s) => s.slotId === input.slotId && s.startAt === input.startAt)) return fail("time_not_offered");
@@ -308,23 +416,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       description: "Prepare a callback message when you have the name, callback number and reason. The service reads back the name and number and sends the note after a separate caller confirmation.",
       inputSchema: messageSchema,
       execute: async (input, context) => {
-        if (notes >= 3) return fail("message_limit_reached");
-        let callback = ctx.callerE164;
-        if (input.callbackNumber) {
-          const suppliedNumber = input.callbackNumber.replace(/[\s().-]/g, "");
-          if (suppliedNumber.startsWith("+")) callback = suppliedNumber;
-          else if (/^\d+$/.test(suppliedNumber)) callback = normalizeNanp(suppliedNumber);
-          else return fail("need_callback_number");
-        }
-        if (!callback || !/^\+[1-9]\d{5,14}$/.test(callback)) return fail("need_callback_number");
-        const turn = turnNumber(context?.requestContext);
-        if (turn === undefined || context?.abortSignal?.aborted || !ctx.readMessageProposal) return fail("need_explicit_confirmation");
-        if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
-        const pending = { input: { ...input, callbackNumber: callback }, turn, played: false, operationId: crypto.randomUUID() };
-        message = pending;
-        const spokenNumber = callback.startsWith("+1") && callback.length === 12 ? callback.slice(2) : callback.slice(1);
-        ctx.readMessageProposal(turn, `I have ${input.name} at ${spokenNumber.split("").join(" ")}. Is that correct?`, () => { pending.played = true; });
-        return { ok: true as const, status: "awaiting_confirmation" };
+        return queueMessage(input, context?.requestContext, context?.abortSignal);
       },
     }),
 

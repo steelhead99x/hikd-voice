@@ -4,21 +4,23 @@
   "agentName": "Sam",
   "description": "Handles yard status and callback requests for rural operations.",
   "ownerName": "the owner",
-  "businessTimeZone": "America/Chicago",
+  "businessTimeZone": "America/Los_Angeles",
   "voices": [
     "af_heart",
     "am_adam",
     "bf_emma"
   ],
   "tools": [
+    "get_available_times",
+    "book_meeting",
+    "take_message",
     "feed_once",
     "feed_every",
     "feed_cancel",
     "watch_yard",
-    "take_message",
     "end_call"
   ],
-  "greeting": "Hi, this is {agentName} at the Ranch Desk. How can I help?",
+  "greeting": "Hi, this is the assistant at the Ranch Desk. May I have your name?",
   "closing": "Thanks for calling. Goodbye.",
   "memory": {
     "lastMessages": 16,

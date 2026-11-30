@@ -1,0 +1,17 @@
+[Unit]
+Description=hikd-voice Telnyx to moq.pro edge (plain VPS or Cloudflare Container, not a Worker rewrite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hikd
+WorkingDirectory=/opt/hikd-voice
+EnvironmentFile=/etc/hikd-voice/edge.env
+ExecStart=/usr/bin/node --import tsx src/cli-edge.ts
+Restart=always
+RestartSec=2
+# Do not change Telnyx routing or DNS from this unit.
+
+[Install]
+WantedBy=multi-user.target
