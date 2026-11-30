@@ -157,3 +157,12 @@ export function parseRootSecret(value: string | undefined): Uint8Array {
   if (buf.length < 32) throw new Error("E2EE_ROOT_SECRET must be at least 32 characters (or hex: plus 32 bytes)");
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
+
+/** Request and response track ciphers for one call. The root secret never goes to the relay. */
+export function callTrackCiphers(rind: RindCrypto, rootSecret: Uint8Array, callId: string): { request: RindTrackCipher; response: RindTrackCipher } {
+  const callKey = deriveCallKey(rind, rootSecret, callId);
+  return {
+    request: new RindTrackCipher(rind, callKey, `hikd-voice/session/${callId}/request`, "media"),
+    response: new RindTrackCipher(rind, callKey, `hikd-voice/session/${callId}/response`, "media"),
+  };
+}

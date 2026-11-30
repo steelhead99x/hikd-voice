@@ -1,0 +1,5 @@
+# The Pipecat assistant (A) talks to hikd-voice over a local WebSocket the
+# GPU process bridges to rind-encrypted MoQ. pipecat-ai is optional: when it
+# is installed the same transport is wrapped in a Pipecat Pipeline; otherwise
+# this runner still applies the shared screening and booking core.
+websockets>=12.0

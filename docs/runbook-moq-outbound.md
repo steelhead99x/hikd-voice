@@ -87,3 +87,18 @@ Only if the edge VM is not ready:
 3. `E2EE_ROOT_SECRET` (32+ characters) to be placed in edge and GPU env only.
 4. The caller-name blacklist (file or env), supplied out of band.
 5. Explicit approval before pointing `voice.hikd.ai` and Telnyx webhooks at the VPS.
+
+## moq.pro account (not /anon)
+
+moq.pro authenticates with a JWT on the relay URL: `https://cdn.moq.pro/<project>?jwt=<token>`. Claims are path-scoped (`root`, plus `put`/`publish` and `get`/`subscribe`, often written as `put`/`get`). The dashboard/project issues a signing JWK; tokens can also be minted with `moq auth sign` or MoQ Studio `signMoqToken`.
+
+For hikd-voice set:
+
+```
+MOQ_RELAY_URL=https://cdn.moq.pro/hikd-voice
+MOQ_RELAY_JWT=   # or MOQ_TOKEN / MOQ_JWT
+```
+
+Mint a publish+subscribe token whose `root` is `hikd-voice` (or whose patterns include `hikd-voice/**`). Where to get it: moq.pro project settings / API token for the hikd-voice project (same account that already hosts `moq-time-for-goats` and `moqfeeder`). Do not reuse the paddock Worker `MOQ_JWT` (that one is subscribe-only for yard viewers).
+
+If `MOQ_RELAY_URL` is unset and a token is present, hikd-voice defaults to `https://cdn.moq.pro/hikd-voice`.

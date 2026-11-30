@@ -50,3 +50,15 @@ test("caller-name blacklist loads from env, never from a baked-in list", () => {
   assert.equal(gpu.gpu?.id, "gaming-001");
   assert.equal(gpu.gpu?.keepWarmMs, 15000);
 });
+
+
+test("a moq.pro account token selects the hikd-voice relay path instead of anon", () => {
+  const anon = loadConfig(baseEnv({}));
+  assert.equal(anon.moqRelay?.url, "https://cdn.moq.pro/anon");
+  assert.equal(anon.moqRelay?.jwt, undefined);
+  const account = loadConfig(baseEnv({ MOQ_TOKEN: "test-jwt-not-a-real-token", MOQ_PRO_PROJECT: "hikd-voice" }));
+  assert.equal(account.moqRelay?.url, "https://cdn.moq.pro/hikd-voice");
+  assert.equal(account.moqRelay?.jwt, "test-jwt-not-a-real-token");
+  const explicit = loadConfig(baseEnv({ MOQ_RELAY_URL: "https://cdn.moq.pro/hikd-voice", MOQ_RELAY_JWT: "test-jwt-not-a-real-token" }));
+  assert.equal(explicit.moqRelay?.url, "https://cdn.moq.pro/hikd-voice");
+});

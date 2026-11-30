@@ -62,9 +62,19 @@ export interface MoqRelayConnection {
   consumeOrigin: Moq.Origin.Producer;
 }
 
+export const DEFAULT_ACCOUNT_MOQ_RELAY_URL = "https://cdn.moq.pro/hikd-voice";
+export const DEFAULT_MOQ_PROJECT = "hikd-voice";
+
+/** JWT for cdn.moq.pro/<project>. Prefer MOQ_RELAY_JWT; MOQ_TOKEN and MOQ_JWT are aliases. */
+export function relayJwtFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.MOQ_RELAY_JWT?.trim() || env.MOQ_TOKEN?.trim() || env.MOQ_JWT?.trim() || undefined;
+}
+
 export function relayUrlFromEnv(env: NodeJS.ProcessEnv = process.env): URL {
-  const raw = env.MOQ_RELAY_URL?.trim() || DEFAULT_MOQ_RELAY_URL;
-  return applyJwt(new URL(raw), env.MOQ_RELAY_JWT?.trim());
+  const jwt = relayJwtFromEnv(env);
+  const project = env.MOQ_PRO_PROJECT?.trim() || DEFAULT_MOQ_PROJECT;
+  const raw = env.MOQ_RELAY_URL?.trim() || (jwt ? `https://cdn.moq.pro/${project}` : DEFAULT_MOQ_RELAY_URL);
+  return applyJwt(new URL(raw), jwt);
 }
 
 export function applyJwt(url: URL, jwt?: string): URL {
@@ -81,6 +91,21 @@ export function sessionBroadcastPath(sessionId: string, direction: "request" | "
 export function probeBroadcastPath(probeId: string, direction: "down" | "up"): Moq.Path.Valid {
   return Moq.Path.from("hikd-voice", "probe", probeId, direction);
 }
+
+export function offerBroadcastPath(gpuId: string, framework: string): Moq.Path.Valid {
+  return Moq.Path.from("hikd-voice", "gpu", gpuId, framework, "offers");
+}
+
+export function healthTrackPath(gpuId: string, framework: string): Moq.Path.Valid {
+  return Moq.Path.from("hikd-voice", "gpu", gpuId, framework, "health");
+}
+
+export function writeTrackPayload(track: Moq.Track.Producer, payload: Uint8Array): void {
+  const group = track.appendGroup();
+  group.writeFrame({ payload, timestamp: Moq.Time.Timestamp.now() });
+  group.close();
+}
+
 
 export function encodeEnvelope(message: MoqEnvelope): Uint8Array {
   let header: Record<string, unknown>;
@@ -166,6 +191,8 @@ export interface HostedMoqSessionOptions extends MoqRelayConnectOptions {
   role?: "assistant" | "caller";
   /** Required for production media. The relay must only see ciphertext. */
   cipher?: TrackCipher;
+  /** Per-direction ciphers (preferred). send/recv are chosen from request vs response by role. */
+  ciphers?: { request: TrackCipher; response: TrackCipher };
 }
 
 export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): Promise<TransportSession & { close: () => void; relay: MoqRelayConnection }> {
@@ -175,6 +202,8 @@ export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): P
   const responsePath = sessionBroadcastPath(opts.call.callId, "response");
   const publishPath = role === "assistant" ? responsePath : requestPath;
   const subscribePath = role === "assistant" ? requestPath : responsePath;
+  const sendCipher = opts.ciphers ? (role === "assistant" ? opts.ciphers.response : opts.ciphers.request) : opts.cipher;
+  const recvCipher = opts.ciphers ? (role === "assistant" ? opts.ciphers.request : opts.ciphers.response) : opts.cipher;
 
   const broadcast = relay.publishOrigin.createBroadcast(publishPath);
   const track = broadcast.createTrack(MEDIA_TRACK, { timescale: Moq.Time.Timescale.MILLI });
@@ -185,7 +214,7 @@ export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): P
     track.close();
     broadcast.close();
     relay.close();
-  }, opts.cipher);
+  }, { send: sendCipher, recv: recvCipher });
   return Object.assign(session, { close: sessionCloser(track, broadcast, relay), relay });
 }
 
@@ -210,7 +239,7 @@ function attachSession(
   publishTrack: Moq.Track.Producer,
   remote: { active: Moq.Signals.Getter<Moq.Broadcast.Consumer | undefined> },
   onClose: () => void,
-  cipher?: TrackCipher,
+  ciphers?: { send?: TrackCipher; recv?: TrackCipher },
 ): TransportSession & { close: () => void } {
   let audioHandler: ((frame: MediaFrame) => void) | undefined;
   let endedHandler: ((reason: string) => void) | undefined;
@@ -226,7 +255,7 @@ function attachSession(
         for (;;) {
           const frame = await group.readFrame();
           if (!frame) break;
-          const msg = decodeEnvelope(unprotectPayload(cipher, frame.payload));
+          const msg = decodeEnvelope(unprotectPayload(ciphers?.recv, frame.payload));
           if (msg.type === "audio") audioHandler?.({ pcm16: msg.pcm16, sampleRate: msg.sampleRate, timestampMs: msg.timestampMs });
           else if (msg.type === "end") endedHandler?.(msg.reason ?? "remote_end");
         }
@@ -247,7 +276,7 @@ function attachSession(
     sendAudio: async (frame) => {
       const group = publishTrack.appendGroup();
       group.writeFrame({
-        payload: protectPayload(cipher, encodeEnvelope({
+        payload: protectPayload(ciphers?.send, encodeEnvelope({
           type: "audio",
           sampleRate: frame.sampleRate,
           timestampMs: frame.timestampMs ?? Date.now(),
@@ -260,7 +289,7 @@ function attachSession(
     sendHangup: async (reason) => {
       const group = publishTrack.appendGroup();
       group.writeFrame({
-        payload: protectPayload(cipher, encodeEnvelope({ type: "end", reason })),
+        payload: protectPayload(ciphers?.send, encodeEnvelope({ type: "end", reason })),
         timestamp: Moq.Time.Timestamp.now(),
       });
       group.close();
@@ -397,7 +426,7 @@ export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { tim
   }
 }
 
-async function waitForActive(
+export async function waitForActive(
   request: { active: Moq.Signals.Getter<Moq.Broadcast.Consumer | undefined> },
   timeoutMs: number,
 ): Promise<Moq.Broadcast.Consumer> {

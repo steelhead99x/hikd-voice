@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { loadNameBlacklist } from "./assistant/screening.ts";
 import { parseNumberBindings } from "./templates/index.ts";
+import { DEFAULT_MOQ_RELAY_URL, relayJwtFromEnv } from "./transport/moq-relay.ts";
 /**
  * Configuration, from environment variables only. See .env.example for every key.
  * Nothing here has a real default for a secret, a phone number or a hostname.
@@ -67,7 +68,7 @@ export interface Config {
   /** When set, POST /moq/offer is enabled and must send this as x-moq-offer-secret. */
   moqOfferSecret?: string;
   /** Outbound moq.pro / moq-relay URL. The process dials out; no inbound tunnel is required. */
-  moqRelay?: { url: string; jwt?: string };
+  moqRelay?: { url: string; jwt?: string; project?: string };
   /** Root secret for rind track encryption. Never send this to moq.pro or commit it. */
   e2eeRootSecret?: string;
   /** Comma-separated caller-name blacklist (also CALLER_NAME_BLACKLIST_FILE). Not stored in the repo. */
@@ -231,10 +232,12 @@ export function loadConfig(env: Env = process.env): Config {
         }
       : undefined,
     moqOfferSecret: env.MOQ_OFFER_SECRET?.trim() || undefined,
-    moqRelay: {
-      url: (env.MOQ_RELAY_URL?.trim() || "https://cdn.moq.pro/anon"),
-      jwt: env.MOQ_RELAY_JWT?.trim() || undefined,
-    },
+    moqRelay: (() => {
+      const jwt = relayJwtFromEnv(env);
+      const project = env.MOQ_PRO_PROJECT?.trim() || "hikd-voice";
+      const url = env.MOQ_RELAY_URL?.trim() || (jwt ? `https://cdn.moq.pro/${project}` : DEFAULT_MOQ_RELAY_URL);
+      return { url, jwt, project };
+    })(),
     e2eeRootSecret: env.E2EE_ROOT_SECRET?.trim() || undefined,
     callerNameBlacklist: loadNameBlacklist(env, env.CALLER_NAME_BLACKLIST_FILE
       ? (path) => readFileSync(path, "utf8")

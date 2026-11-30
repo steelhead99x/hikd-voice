@@ -24,3 +24,14 @@ npx tsx scripts/export-assistant-core.ts > assistants/pipecat/core-manifest.json
 ```
 
 `screening.py` must stay behavior-identical to `src/assistant/screening.ts`. Run its tests with `python3 assistants/pipecat/screening_test.py`.
+
+## Live runner
+
+The GPU process (`GPU_FRAMEWORK=pipecat`) decrypts MoQ audio and bridges PCM to this pipeline:
+
+```
+python3 assistants/pipecat/pipeline.py
+# PIPECAT_URL=ws://127.0.0.1:7860 on the GPU
+```
+
+`screening.py` must stay behavior-identical to `src/assistant/screening.ts`. The Mastra assistant (B) already uses `@mastra/core` Agent, Memory, and `createTool`.
