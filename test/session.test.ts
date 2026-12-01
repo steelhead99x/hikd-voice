@@ -182,6 +182,47 @@ test("a combined introduction and request preserves the caller's name and the re
   assert.equal(screening.state().callerName, "Taylor Morgan");
 });
 
+test("natural conversation uses a corrected name as unverified context", async (t) => {
+  const cfg = loadConfig(baseEnv({ TTS_FORMAT: "pcm" }));
+  const core = await loadAudioCore();
+  const codec = new TelephonyCodec(core, "PCMU", 8000);
+  const screening = createScreening([]);
+  screening.recordName("Taylor Morton");
+  const transcript = "No, my name is Taylor Morgan.";
+  const spoke: string[] = [];
+  const voice = new OpenAICompatibleVoice({
+    listening: cfg.stt, speech: cfg.tts,
+    fetch: async (_url, init) => {
+      spoke.push(JSON.parse(String(init?.body)).input);
+      return new Response(new Uint8Array(960));
+    },
+  });
+  const agent = {
+    async stream(input: string, opts: { system?: string }) {
+      assert.equal(input, transcript);
+      assert.match(opts.system ?? "", /unverified/);
+      assert.doesNotMatch(opts.system ?? "", /Taylor Morton/);
+      assert.match(opts.system ?? "", /Taylor Morgan/);
+      return { textStream: new ReadableStream<string>({ start(controller) {
+        controller.enqueue("I can help with meeting requests.");
+        controller.close();
+      } }) };
+    },
+  } as Agent;
+  const session = new CallSession({
+    cfg, core, codec, voice, agent, screening, naturalConversation: true,
+    memory: { thread: "call", resource: "call", options: {} },
+    speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
+    send: () => {}, hangup: () => {}, log: () => {},
+  });
+  t.after(() => session.end());
+  session.start();
+  await t.waitFor(() => assert.ok(session.outputIdle));
+  session.onTranscript(transcript, 0);
+  await t.waitFor(() => assert.ok(spoke.includes("I can help with meeting requests.")));
+  assert.equal(screening.state().callerName, "Taylor Morgan");
+});
+
 test("MoQ publishing fails closed without an E2EE provider", () => {
   assert.throws(() => e2eeProvider(true), E2eeUnavailableError);
   assert.equal(e2eeProvider(false), undefined);
