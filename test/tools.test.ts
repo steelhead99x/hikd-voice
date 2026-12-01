@@ -327,7 +327,7 @@ test("a contact-only turn blocks unrelated calendar and callback calls from the 
     slotId: 11, startAt: slots[0]!.startAt, name: "Alex Morgan", email: "guessed@example.com", topic: "Meeting",
   }, { requestContext }), { ok: false, reason: "appointment_intent_required" });
   assert.equal(log.length, 1, "no additional calendar request");
-  assert.equal(toolReply(requestContext), undefined);
+  assert.equal(toolReply(requestContext), "Thanks, I have your callback number.");
 });
 
 test("native Pipecat ignores a disallowed calendar attempt without issuing a lookup", async (t) => {
