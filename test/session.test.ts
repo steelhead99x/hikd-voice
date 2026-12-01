@@ -34,6 +34,7 @@ test("delivery uncertainty remains distinct from an unsupported success claim", 
 });
 
 for (const scenario of [
+  { name: "natural reply uses one continuous synthesis", transcript: "What can you help me with?", draft: "I can book appointments. I can also chat or take a message.", expected: /^I can book appointments\. I can also chat or take a message\.$/, calls: 1, natural: true },
   { name: "empty model reply", transcript: "Can you help me?", draft: "", expected: /couldn’t confirm the result/, calls: 1 },
   { name: "unverified success", transcript: "Can you save a message?", draft: "I've saved your message for the owner.", expected: /couldn’t confirm the result/, calls: 1 },
   { name: "serialized tool directive", transcript: "Can you help me?", draft: "[call end_call with arguments reason done]", expected: /couldn’t confirm the result/, calls: 1 },
@@ -72,6 +73,7 @@ for (const scenario of [
       memory: { thread: "call", resource: "call", options: {} },
       speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
       onTurn: () => turnDone = true,
+      naturalConversation: "natural" in scenario,
       maxTurnWords: scenario.name === "limited spoken words" ? 4 : undefined,
       send: () => {}, hangup: () => {}, log: () => {},
     });
@@ -85,6 +87,7 @@ for (const scenario of [
     await t.waitFor(() => assert.ok(turnDone));
     assert.match(spoken.slice(1).join(" "), scenario.expected);
     assert.equal(modelRequests, scenario.calls);
+    if ("natural" in scenario) assert.equal(spoken.length, 2, "one greeting plus one TTS request for the complete reply");
   });
 }
 
@@ -167,6 +170,47 @@ test("a combined introduction and request preserves the caller's name and the re
   } as Agent;
   const session = new CallSession({
     cfg, core, codec, voice, agent, screening,
+    memory: { thread: "call", resource: "call", options: {} },
+    speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
+    send: () => {}, hangup: () => {}, log: () => {},
+  });
+  t.after(() => session.end());
+  session.start();
+  await t.waitFor(() => assert.ok(session.outputIdle));
+  session.onTranscript(transcript, 0);
+  await t.waitFor(() => assert.ok(spoke.includes("I can help with meeting requests.")));
+  assert.equal(screening.state().callerName, "Taylor Morgan");
+});
+
+test("natural conversation uses a corrected name as unverified context", async (t) => {
+  const cfg = loadConfig(baseEnv({ TTS_FORMAT: "pcm" }));
+  const core = await loadAudioCore();
+  const codec = new TelephonyCodec(core, "PCMU", 8000);
+  const screening = createScreening([]);
+  screening.recordName("Taylor Morton");
+  const transcript = "No, my name is Taylor Morgan.";
+  const spoke: string[] = [];
+  const voice = new OpenAICompatibleVoice({
+    listening: cfg.stt, speech: cfg.tts,
+    fetch: async (_url, init) => {
+      spoke.push(JSON.parse(String(init?.body)).input);
+      return new Response(new Uint8Array(960));
+    },
+  });
+  const agent = {
+    async stream(input: string, opts: { system?: string }) {
+      assert.equal(input, transcript);
+      assert.match(opts.system ?? "", /unverified/);
+      assert.doesNotMatch(opts.system ?? "", /Taylor Morton/);
+      assert.match(opts.system ?? "", /Taylor Morgan/);
+      return { textStream: new ReadableStream<string>({ start(controller) {
+        controller.enqueue("I can help with meeting requests.");
+        controller.close();
+      } }) };
+    },
+  } as Agent;
+  const session = new CallSession({
+    cfg, core, codec, voice, agent, screening, naturalConversation: true,
     memory: { thread: "call", resource: "call", options: {} },
     speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
     send: () => {}, hangup: () => {}, log: () => {},

@@ -55,6 +55,7 @@ export interface Template {
   maxTurnWords: number;
   memory: TemplateMemory;
   avatar: { provider: string; pool: string[] };
+  naturalConversation?: boolean;
   instructions: string;
   policies: string[];
 }
@@ -147,7 +148,7 @@ export function renderInstructions(t: Template, vars: Record<string, string>, ca
   });
   const ownerShort = vars.ownerShort || defaults.ownerShort || t.ownerShort || t.ownerName;
   const all: Record<string, string> = { bookingPageSpoken: "the booking page", ...defaults, ...vars, ownerShort };
-  const parts = [fill(SHARED_ASSISTANT_INSTRUCTIONS, all), `# Line role\n${fill(t.instructions, all)}`];
+  const parts = t.naturalConversation ? [fill(t.instructions, all)] : [fill(SHARED_ASSISTANT_INSTRUCTIONS, all), `# Line role\n${fill(t.instructions, all)}`];
   if (t.policies.length) parts.push(`# Owner policy\n${t.policies.map((p) => fill(p, all)).join("\n\n")}`);
   if (callerContext) {
     parts.push(
