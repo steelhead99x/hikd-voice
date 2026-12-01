@@ -21,6 +21,19 @@ Parakeet dropped the first letter of “N G U Y E N” and produced “I as in A
 
 The shared name correction parser processed the same transcripts with an earlier synthetic name for context. It recovered the 7 complete Parakeet spellings and 8 complete Qwen spellings. It requested targeted clarification for the remaining 2 Parakeet outputs and 1 Qwen output.
 
+## NVIDIA streaming follow-up
+
+On gaming-002, Nemotron Speech Streaming English 0.6B ran in BF16 on one RTX 5070 with Transformers 5.22.2 and PyTorch 2.14. The same 33 fixtures used the native streaming decoder and a final zero-padding flush. An initial run without the flush lost final letters in names such as Jared and Zoey. [NVIDIA model and streaming options](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)
+
+| Streaming setting | Nonempty transcripts | Exact names | Exact numbers | Exact spellings | Median finalization compute |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 160 ms | 32/33 | 6/18 | 17/18 | 4/9 | 53 ms |
+| 560 ms | 33/33 | 7/18 | 14/18 | 4/9 | 61 ms |
+
+Finalization compute measures the last real chunk through the zero-padding flush. Three small warm, paced samples finished 55–64 ms after audio ended. The first cold sample took 320 ms. These measurements cover the decoder. Call-level timing also includes the decision to end the turn, speech synthesis, relay transit and playout. Nemotron produced fewer exact contact fields than the live Parakeet path.
+
+Further local streaming candidates include NVIDIA Nemotron 3.5 ASR Streaming 0.6B, which offers more languages and a 320 ms setting, and Voxtral Mini Realtime 4B, which can run behind vLLM’s realtime endpoint. Compare them on accent and noise variants, with pauses inside spelled names and numbers. Record exact contact accuracy and the time from the final phone packet to first audible reply. [NVIDIA model card](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) · [vLLM realtime model support](https://docs.vllm.ai/en/stable/models/supported_models/)
+
 ## Reproduce
 
 Install the repository's Node dependencies and make `espeak-ng` and `ffmpeg` available. Generate the first suite and run it against an existing local OpenAI-compatible recognizer. The URL is the API root, including `/v1`. Set `ASR_BENCH_API_KEY` if the local endpoint requires a bearer token.
