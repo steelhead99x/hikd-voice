@@ -63,17 +63,19 @@ function normalizeCallbackNumber(value?: string): string | undefined {
   return /^\d+$/.test(digits) ? normalizeNanp(digits) : undefined;
 }
 
-function numberFromCaller(transcript: string, expectingNumber: boolean): string | undefined {
+function numberFromCaller(transcript: string, expectingNumber: boolean): { number: string; standalone: boolean } | undefined {
   const labeled = /\b(?:(?:my\s+)?(?:(?:callback|phone|cell|mobile|direct)\s+)?number(?: is| to call(?: is)?)?\s*[:,]?\s+|(?:call|text|reach|ring) me (?:back )?(?:at|on)\s+)/i.exec(transcript);
   const input = labeled ? transcript.slice(labeled.index + labeled[0].length) : transcript;
+  const labelStartsTurn = Boolean(labeled && /^(?:the)?$/i.test(transcript.slice(0, labeled.index).trim()));
   const isNumberOnly = /^[\s\d+(),.\-]+$/.test(input.trim());
   const numeric = (labeled || expectingNumber || isNumberOnly) &&
     normalizeCallbackNumber(/^\s*(\+[1-9][\d (),.-]*\d)/.exec(input)?.[1] ?? input.match(spokenCallbackNumber)?.[0]);
-  if (numeric) return numeric;
+  if (numeric) return { number: numeric, standalone: labelStartsTurn && normalizeCallbackNumber(input) === numeric };
   const digitWords: Record<string, string> = { zero: "0", oh: "0", o: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9" };
   const words = input.toLowerCase().trim().split(/[\s,.\-]+/).filter(Boolean);
   const digits = words.map((word) => digitWords[word] ?? (/^\d+$/.test(word) ? word : undefined));
-  return digits.every((digit) => digit !== undefined) ? normalizeCallbackNumber(digits.join("")) : undefined;
+  const spelled = digits.every((digit) => digit !== undefined) ? normalizeCallbackNumber(digits.join("")) : undefined;
+  if (spelled) return { number: spelled, standalone: labelStartsTurn };
 }
 const bookingSchema = z.object({
   slotId: z.number().int(),
@@ -312,8 +314,9 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         }
         return;
       }
-      const callbackNumber = numberFromCaller(transcript, callbackDraft?.awaiting === "number" || callbackDraft?.awaiting === "name" ||
+      const capturedNumber = numberFromCaller(transcript, callbackDraft?.awaiting === "number" || callbackDraft?.awaiting === "name" ||
         Boolean(callback) || wantsCallback);
+      const callbackNumber = capturedNumber?.number;
       const emailText = transcript.replace(/ at /ig, "@").replace(/ dot /ig, ".");
       const email = emailText.match(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i)?.[0];
       const emailDomain = awaitingEmail && emailLocalPart &&
@@ -429,6 +432,10 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       }
       if (allowCalendarLookup) {
         callbackDraft = undefined;
+        return;
+      }
+      if (ctx.template.naturalConversation && capturedNumber?.standalone && !allowCallback && !lastSlots.length && !pendingFeeder) {
+        setToolReply(requestContext, "Thanks, I have your callback number.");
         return;
       }
       if (selectedSlot && /^(?:no[.!]?|(?:no[, ]+)?(?:never mind|i changed my mind|cancel(?: it| the appointment)?)[.!]?)$/i.test(transcript.trim())) {

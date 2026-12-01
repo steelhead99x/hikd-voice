@@ -211,7 +211,7 @@ test("natural callback reuses contact details from earlier turns and sends one c
     } },
   }), new Set(["take_message"]));
   assert.equal(await confirm(workflow, "My name is Alex Morgan.", 1), undefined);
-  assert.equal(await confirm(workflow, "My callback number is 202-555-0147.", 2), undefined);
+  assert.equal(await confirm(workflow, "My callback number is 202-555-0147.", 2), "Thanks, I have your callback number.");
   const transcript = "Thanks for your help.";
   const context = voiceTurnContext(transcript, 3);
   await workflow.completeConfirmation(context, transcript, new AbortController().signal);
@@ -243,7 +243,7 @@ test("callback spelling clarification carries forward the confirmed digits and r
     readMessageProposal: (_turn, text, played) => { readback = text; played(); },
   }), new Set(["take_message"]));
   assert.equal(await confirm(workflow, "My name is Zoe Patel.", 1), undefined);
-  assert.equal(await confirm(workflow, "My callback number is three o three five five five o one eight five.", 2), undefined);
+  assert.equal(await confirm(workflow, "My callback number is three o three five five five o one eight five.", 2), "Thanks, I have your callback number.");
   assert.equal(await confirm(workflow, "Please call me back about tomorrow’s project.", 3), undefined);
   assert.match(readback ?? "", /Zoe Patel at 3 0 3, 5 5 5, 0 1 8 5/);
   assert.match(await confirm(workflow, "No, my first name is spelled C as in Zebra. O E Y.", 4) ?? "", /spell your first name/);
@@ -285,6 +285,16 @@ test("an unconfigured natural callback declines before requesting contact detail
   assert.match(await confirm(workflow, "Please call me back about the project meeting.", 1) ?? "", /can’t send a callback/);
   assert.deepEqual(await run(workflow.tools.take_message, { reason: "Project meeting" }),
     { ok: false, reason: "notes_not_configured" });
+});
+
+test("a number shared with a different request does not replace that request with an acknowledgment", async () => {
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const workflow = buildTools(ctx([], { template }), new Set(["take_message"]));
+  const transcript = "My callback number is 202-555-0147. What kind of work does the owner do?";
+  const turn = voiceTurnContext(transcript, 1);
+  await workflow.completeConfirmation(turn, transcript, new AbortController().signal);
+  assert.equal(toolReply(turn), undefined);
+  assert.match(callerContactInstructions(turn) ?? "", /number is already available/);
 });
 
 test("a contact-only turn blocks unrelated calendar and callback calls from the model", async () => {
