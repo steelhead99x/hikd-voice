@@ -256,7 +256,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       const emailText = transcript.replace(/ at /ig, "@").replace(/ dot /ig, ".");
       const email = emailText.match(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i)?.[0];
       const emailDomain = awaitingEmail && emailLocalPart &&
-        /^(?:at\s+|@\s*)([\w-]+(?:\.[\w-]+)*\.[a-z]{2,})[.!?]?$/i.exec(emailText.trim())?.[1];
+        /^(?:at\s+|@\s*)?([\w-]+(?:\.[\w-]+)*\.[a-z]{2,})[.!?]?$/i.exec(emailText.trim())?.[1];
       const checkedEmail = EMAIL.safeParse(email ?? (emailDomain ? `${emailLocalPart}@${emailDomain}` : undefined));
       if (checkedEmail.success) {
         attendeeEmail = checkedEmail.data;

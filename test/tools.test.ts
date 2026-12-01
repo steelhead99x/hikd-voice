@@ -274,7 +274,7 @@ test("an appointment request without a date keeps the offered slot while collect
   assert.match((await confirm(workflow, "The first one.", 2)) ?? "", /What name/);
   assert.match((await confirm(workflow, "My name is Pat Lee.", 3)) ?? "", /What email address/);
   assert.match((await confirm(workflow, "My email is pat.", 4)) ?? "", /after the at sign/);
-  await confirm(workflow, "At example dot co dot uk.", 5);
+  await confirm(workflow, "Example dot co dot uk.", 5);
   assert.match(readback, /Pat Lee.*pat at example dot co dot uk.*Say yes/);
   assert.equal(log.filter(({ url }) => url.endsWith("/book")).length, 0);
   assert.match((await confirm(workflow, "Yes, book it.", 6)) ?? "", /booked your meeting/);
