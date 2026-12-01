@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { CalendarClient } from "../src/calendar/client.ts";
 import { loadTemplates } from "../src/templates/index.ts";
 import { createScreening, parseNameBlacklistText, BLACKLIST_DEFLECTION } from "../src/assistant/screening.ts";
-import { buildTools, type CallToolContext } from "../src/tools/index.ts";
+import { buildTools, callerContactInstructions, type CallToolContext } from "../src/tools/index.ts";
 import { toolReply, voiceTurnContext } from "../src/agent/turn.ts";
 import { areaCodeInfo, normalizeNanp } from "../src/lookup/area-code.ts";
 import { hashCaller } from "../src/lookup/caller-id.ts";
@@ -196,6 +196,68 @@ test("an interrupted callback request keeps the announced name and asks for the 
   assert.deepEqual(captured, ["+12125550102"]);
 });
 
+test("natural callback reuses contact details from earlier turns and sends one confirmed note", async () => {
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const captured: Record<string, unknown>[] = [];
+  let readback = "";
+  const workflow = buildTools(ctx([], {
+    template, screening: createScreening([]),
+    readMessageProposal: (_turn, text, played) => { readback = text; played(); },
+    notes: { url: "https://notes.test/callback", fetch: async (_url, init) => {
+      captured.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    } },
+  }), new Set(["take_message"]));
+  assert.equal(await confirm(workflow, "My name is Alex Morgan.", 1), undefined);
+  assert.equal(await confirm(workflow, "My callback number is 202-555-0147.", 2), undefined);
+  const transcript = "Thanks for your help.";
+  const context = voiceTurnContext(transcript, 3);
+  await workflow.completeConfirmation(context, transcript, new AbortController().signal);
+  assert.match(callerContactInstructions(context) ?? "", /number is already available/);
+  assert.doesNotMatch(callerContactInstructions(context) ?? "", /0147|0100/);
+  assert.equal(await confirm(workflow, "Please call me Mac about the project meeting.", 4), undefined);
+  assert.match(readback, /Alex Morgan at 2 0 2, 5 5 5, 0 1 4 7/);
+  assert.deepEqual(captured, []);
+  assert.equal(await confirm(workflow, "No, my name is Alexis Morgan.", 5), undefined);
+  assert.match(readback, /Alexis Morgan at 2 0 2, 5 5 5, 0 1 4 7/);
+  assert.deepEqual(captured, []);
+  assert.match(await confirm(workflow, "Yes.", 6) ?? "", /saved your message/);
+  assert.equal(await confirm(workflow, "Yes.", 7), undefined);
+  assert.deepEqual(captured.map(({ name, callbackNumber, reason }) => ({ name, callbackNumber, reason })), [
+    { name: "Alexis Morgan", callbackNumber: "+12025550147", reason: "the project meeting" },
+  ]);
+});
+
+test("natural callback requires explicit permission to use the incoming number", async () => {
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const captured: string[] = [];
+  const workflow = buildTools(ctx([], {
+    template,
+    notes: { url: "https://notes.test/callback", fetch: async (_url, init) => {
+      captured.push(JSON.parse(String(init?.body)).callbackNumber);
+      return new Response(null, { status: 204 });
+    } },
+  }), new Set(["take_message"]));
+  assert.equal(await confirm(workflow, "I’m Alex Morgan.", 1), undefined);
+  assert.match(await confirm(workflow, "Please call me about the project meeting.", 2) ?? "", /What number/);
+  assert.deepEqual(await run(workflow.tools.take_message, {
+    callbackNumber: "+12125550100", reason: "the project meeting",
+  }, "Please call me about the project meeting.", 2), { ok: false, reason: "need_callback_number" });
+  assert.equal(await confirm(workflow, "Use this number.", 3), undefined);
+  assert.match(await confirm(workflow, "Yes.", 4) ?? "", /saved your message/);
+  assert.deepEqual(captured, ["+12125550100"]);
+});
+
+test("an unconfigured natural callback declines before requesting contact details", async () => {
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const workflow = buildTools(ctx([], {
+    template, readMessageProposal: () => assert.fail("no callback should be proposed"),
+  }), new Set(["take_message"]));
+  assert.match(await confirm(workflow, "Please call me back about the project meeting.", 1) ?? "", /can’t send a callback/);
+  assert.deepEqual(await run(workflow.tools.take_message, { reason: "Project meeting" }),
+    { ok: false, reason: "notes_not_configured" });
+});
+
 test("booking requires completed readback and a separate caller yes", async () => {
   const log: Parameters<typeof fakeFetch>[0] = [];
   let finishReadback: (() => void) | undefined;
@@ -286,6 +348,28 @@ test("an appointment request without a date keeps the offered slot while collect
     phone: "+12125550100", topic: "Meeting",
   });
   assert.match(bookings[0]!.headers["idempotency-key"] ?? "", /^[a-f0-9-]{36}$/);
+});
+
+test("switching from a callback to booking retains the name and collects the invite email separately", async () => {
+  const log: Parameters<typeof fakeFetch>[0] = [];
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const workflow = buildTools(ctx(log, {
+    template, screening: createScreening([]),
+    notes: { url: "https://notes.test/callback", fetch: async () => assert.fail("no callback should be sent") },
+  }), new Set(["get_available_times", "book_meeting", "take_message"]));
+  assert.equal(await confirm(workflow, "My name is Alex Morgan.", 1), undefined);
+  assert.match(await confirm(workflow, "Please call me about the project meeting.", 2) ?? "", /What number/);
+  assert.match(await confirm(workflow, "I’d like to book an appointment.", 3) ?? "", /Which opening works/);
+  assert.match(await confirm(workflow, "The first one.", 4) ?? "", /What email address/);
+  assert.match(await confirm(workflow, "2025550147.", 5) ?? "", /I have your name and number. What email address/);
+  assert.equal(await confirm(workflow, "Alex at example dot com.", 6), undefined);
+  assert.match(await confirm(workflow, "Yes, book it.", 7) ?? "", /booked your meeting/);
+  const bookings = log.filter(({ url }) => url.endsWith("/book"));
+  assert.equal(bookings.length, 1);
+  assert.deepEqual(bookings[0]!.body, {
+    slotId: 11, startAt: slots[0]!.startAt, name: "Alex Morgan", email: "alex@example.com",
+    phone: "+12125550100", topic: "Meeting",
+  });
 });
 
 test("natural conversation refuses a model hangup while the caller is asking to book", async () => {
@@ -463,6 +547,24 @@ test("Meeting Watch submits confirmed meeting support intake through the note si
     type: "callback_note", template: "meeting-watch", reason: "The attendee could not join the meeting",
     callbackNumber: "+12125550102",
   });
+});
+
+test("Meeting Watch keeps a name and number from the first meeting-support turn", async () => {
+  const template = loadTemplates().get("meeting-watch")!;
+  const posts: unknown[] = [];
+  const workflow = buildTools(ctx([], {
+    template, notes: { url: "https://notes.test/callback", fetch: async (_url, init) => {
+      posts.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    } },
+  }), new Set(["take_message"]));
+  const transcript = "I’m Alex Morgan. I cannot join my meeting. My callback number is 202-555-0147.";
+  assert.match(await confirm(workflow, transcript, 1) ?? "", /What is the meeting name\?/);
+  assert.equal((await run(workflow.tools.take_message, { reason: "Could not join the planning meeting" }, "The planning meeting.", 2)).status,
+    "awaiting_confirmation");
+  assert.match(await confirm(workflow, "Yes.", 3) ?? "", /saved your message/);
+  assert.equal(posts.length, 1);
+  assert.partialDeepStrictEqual(posts[0], { name: "Alex Morgan", callbackNumber: "+12025550147" });
 });
 
 test("calendar and feeder requests offer intake when their backends are absent", async () => {

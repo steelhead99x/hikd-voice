@@ -1,6 +1,6 @@
 /**
  * Per-call Mastra tools. Tools are built for one call so the caller's number, the calendar and the
- * template are bound in closures: the model never supplies the caller's phone number, and only the
+ * template are bound in closures: the model never supplies the incoming caller ID, and only the
  * tools a template allowlists (intersected with ALLOWED_TOOLS) exist for that call at all. Nothing
  * here runs commands, fetches caller-supplied URLs or reads files.
  */
@@ -37,6 +37,35 @@ export interface CallToolContext {
 
 const EMAIL = z.string().trim().toLowerCase().email().max(254);
 const spokenCallbackNumber = /(?<!\d)(?:\+?1[ .-]?)?\(?\d[ .-]*\d[ .-]*\d\)?[, .-]*\d[ .-]*\d[ .-]*\d[, .-]*\d[ .-]*\d[ .-]*\d[ .-]*\d(?!\d)/;
+const callbackIntent = /\b(?:callback request|(?:request|need|want|like|arrange) (?:a )?(?:callback|call back)|call me|ring me|ring my|(?:take|leave|pass along) (?:a|this) (?:message|note)|pass on)\b/i;
+const contactName = /^(?:[\p{L}][\p{L}'’-]*)(?:\s+[\p{L}][\p{L}'’-]*){0,3}[.!?]?$/u;
+const nonName = /\b(?:yes|no|hello|hi|thanks|thank|sure|okay|correct|right|calling|please|number|email|appointment|meeting|tomorrow|today|fine|well|about|first|second|third|and|or)\b/i;
+const callerContact = new WeakMap<RequestContext, string>();
+
+/** Private call facts for the model, with the actual callback number kept in the tool. */
+export function callerContactInstructions(context: RequestContext): string | undefined {
+  return callerContact.get(context);
+}
+
+function normalizeCallbackNumber(value?: string): string | undefined {
+  const digits = value?.replace(/[\s(),.-]/g, "");
+  if (!digits) return;
+  if (digits.startsWith("+")) return /^\+[1-9]\d{5,14}$/.test(digits) ? digits : undefined;
+  return /^\d+$/.test(digits) ? normalizeNanp(digits) : undefined;
+}
+
+function numberFromCaller(transcript: string, expectingNumber: boolean): string | undefined {
+  const labeled = /\b(?:(?:my\s+)?(?:(?:callback|phone|cell|mobile|direct)\s+)?number(?: is| to call(?: is)?)?\s*[:,]?\s+|(?:call|text|reach|ring) me (?:back )?(?:at|on)\s+)/i.exec(transcript);
+  const input = labeled ? transcript.slice(labeled.index + labeled[0].length) : transcript;
+  const isNumberOnly = /^[\s\d+(),.\-]+$/.test(input.trim());
+  const numeric = (labeled || expectingNumber || isNumberOnly) &&
+    normalizeCallbackNumber(/^\s*(\+[1-9][\d (),.-]*\d)/.exec(input)?.[1] ?? input.match(spokenCallbackNumber)?.[0]);
+  if (numeric) return numeric;
+  const digitWords: Record<string, string> = { zero: "0", oh: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9" };
+  const words = input.toLowerCase().trim().split(/[\s,.\-]+/).filter(Boolean);
+  const digits = words.map((word) => digitWords[word] ?? (/^\d+$/.test(word) ? word : undefined));
+  return digits.every((digit) => digit !== undefined) ? normalizeCallbackNumber(digits.join("")) : undefined;
+}
 const bookingSchema = z.object({
   slotId: z.number().int(),
   startAt: z.number().int(),
@@ -46,14 +75,14 @@ const bookingSchema = z.object({
   notes: z.string().trim().max(500).optional(),
 });
 const messageSchema = z.object({
-  name: z.string().trim().min(1).max(100),
-  callbackNumber: z.string().trim().max(32).optional().describe("Leave empty only if the caller explicitly chooses their incoming number."),
+  name: z.string().trim().min(1).max(100).optional().describe("Omit when the caller already gave their name in this call."),
+  callbackNumber: z.string().trim().max(32).optional().describe("Omit when a number they supplied has already been retained or the caller explicitly chose their incoming number."),
   reason: z.string().trim().min(1).max(500),
   bestTime: z.string().trim().max(100).optional(),
   priority: z.enum(["normal", "urgent"]).optional(),
 });
 type Booking = z.output<typeof bookingSchema>;
-type CallbackMessage = z.output<typeof messageSchema> & { callbackNumber: string };
+type CallbackMessage = z.output<typeof messageSchema> & { name: string; callbackNumber: string };
 type Proposal<T> = { input: T; turn: number; played: boolean };
 type WriteProposal<T> = Proposal<T> & { operationId: string };
 
@@ -115,7 +144,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   let emailLocalPart: string | undefined;
   let awaitingEmail = false;
   let useIncomingCallback = false;
-  let callbackDraft: { callbackNumber?: string; reason?: string; priority: "normal" | "urgent"; turn: number } | undefined;
+  let knownCallbackNumber: string | undefined;
+  let callbackDraft: { reason?: string; priority: "normal" | "urgent"; awaiting: "name" | "number" | "reason" } | undefined;
   let solicitation = false;
   let warned = false;
   const canUse = (name: ToolName) => ctx.template.tools.includes(name) && allowed.has(name);
@@ -223,8 +253,17 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         setToolReply(requestContext, "I can take a short message for the owner.");
         return;
       }
-      if (!ctx.calendar && preferredTool(transcript)) {
-        setToolReply(requestContext, "The calendar is unavailable right now. Would you like to leave a message?");
+      const wantsCalendar = preferredTool(transcript) === "get_available_times";
+      const wantsCallback = callbackIntent.test(transcript);
+      if (!ctx.calendar && wantsCalendar) {
+        callbackDraft = undefined;
+        setToolReply(requestContext, ctx.template.naturalConversation && !ctx.notes ? "The calendar is unavailable right now."
+          : "The calendar is unavailable right now. Would you like to leave a message?");
+        return;
+      }
+      if (ctx.template.naturalConversation && canUse("take_message") && !ctx.notes && wantsCallback &&
+          !/\b(?:no|never|don['’]t|do not)\b/i.test(transcript) && !wantsCalendar) {
+        setToolReply(requestContext, "I can’t send a callback message right now.");
         return;
       }
       if (ctx.template.tools.includes("feed_once") && (!ctx.feeder || !allowed.has("feed_once")) &&
@@ -235,11 +274,6 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       if (ctx.template.tools.includes("watch_yard") && (!ctx.feeder || !allowed.has("watch_yard")) &&
           /\b(?:check|show|watch|view|see)\b[^.!?]*\b(?:yard|paddock|camera)\b/i.test(transcript)) {
         setToolReply(requestContext, "I can’t check the yard camera right now. Would you like to leave a message?");
-        return;
-      }
-      if (turn === 1 && ctx.template.id === "meeting-watch" && canUse("take_message") &&
-          /\b(?:cannot|can['’]t|couldn['’]t|unable to) join\b[^.!?]*\bmeeting\b/i.test(transcript)) {
-        setToolReply(requestContext, "I can take a message about the meeting. What is the meeting name and your callback number?");
         return;
       }
       const directInsult = /\b(?:you(?:['’]re| are) (?:still |really )?(?:useless|stupid|an idiot|a moron)|(?:you are|you['’]re) incompetent)\b|,\s*(?:idiot|moron)[.!]?$/i;
@@ -253,6 +287,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         }
         return;
       }
+      const callbackNumber = numberFromCaller(transcript, callbackDraft?.awaiting === "number" || callbackDraft?.awaiting === "name" ||
+        Boolean(callback) || wantsCallback);
       const emailText = transcript.replace(/ at /ig, "@").replace(/ dot /ig, ".");
       const email = emailText.match(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i)?.[0];
       const emailDomain = awaitingEmail && emailLocalPart &&
@@ -262,27 +298,32 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         attendeeEmail = checkedEmail.data;
         awaitingEmail = false;
         emailLocalPart = undefined;
-      } else if (awaitingEmail && !/^(?:yes|no|okay|thanks|cancel|goodbye)[.!?]?$/i.test(transcript.trim())) {
+      } else if (awaitingEmail && !callbackNumber && !/^(?:yes|no|okay|thanks|cancel|goodbye)[.!?]?$/i.test(transcript.trim())) {
         const local = /^(?:(?:my )?email(?: address)?(?: is| in)?[,:]?\s+)?([\w+-]+(?:\.[\w+-]+)*)[.!?]?$/i.exec(emailText.trim())?.[1];
         if (local && local.length <= 64) emailLocalPart = local;
       }
       const introduced = /\b(?:this is|i['’]m|i am|my name is) +([^.!?]+)/i.exec(transcript)?.[1];
       const person = /(?:^|[.!?]\s+)(\p{Lu}[\p{L}'’-]+(?: +\p{Lu}[\p{L}'’-]+){1,3}?)(?= from | here\b| calling\b|[.,]|$)/u;
-      const bookingName = selectedSlot ? callerNameFromIntroduction(transcript.replace(/^no[,.!]?\s+/i, "")) : undefined;
-      const firstNameOnly = selectedSlot && !attendeeName && !/^(?:hi|hello|thanks|maybe|sure|okay|yes|no|cancel|goodbye)[.!?]?$/i.test(transcript.trim())
-        ? /^(\p{Lu}[\p{L}'’-]{1,39})[.!?]?$/u.exec(transcript.trim())?.[1] : undefined;
-      const name = bookingName ?? person.exec(introduced ?? transcript)?.[1] ?? firstNameOnly;
+      const nameText = transcript.replace(/^no[,.!]?\s+/i, "");
+      const introduction = nameText.split(/(?:[.!?]\s+|[,;]\s*(?=(?:and )?(?:my |the )?(?:phone|callback|number|email)\b)|\s+(?:and\s+)?(?:my\s+)?(?:phone number|callback number|email)(?:\s+is)?\b)/i)[0]!;
+      const statedName = callerNameFromIntroduction(introduction);
+      const bookingName = statedName && !nonName.test(statedName) ? statedName : undefined;
+      const bareName = (callbackDraft?.awaiting === "name" || (selectedSlot && !attendeeName)) &&
+        contactName.test(nameText.trim()) && !nonName.test(nameText) ? nameText.trim().replace(/[.!?]$/, "") : undefined;
+      const name = bookingName ?? bareName ?? person.exec(introduced ?? transcript)?.[1];
       if (name) {
         attendeeName = name;
         ctx.screening?.recordName(name);
       }
       attendeeName = ctx.screening?.state().callerName ?? attendeeName;
-      const callbackNumber = transcript.match(spokenCallbackNumber)?.[0]?.replace(/,/g, "");
       const alternateCallback = /\b(?:number|line|phone) (?:i(?:['’]m| am) calling from (?:is|belongs to)|is|belongs to) (?:shared|reception|the office)\b/i.test(transcript) ||
         /\b(?:use (?:a different|another|my own|my direct) (?:phone |callback )?(?:number|line)|(?:call|ring) me (?:at|on) (?:a different|another) (?:number|line))\b/i.test(transcript);
       if (canUse("take_message") && alternateCallback) {
         useIncomingCallback = false;
-        if (!callbackNumber) {
+        knownCallbackNumber = callbackNumber;
+        if (!callbackNumber && !wantsCalendar && (callbackDraft || callback || wantsCallback)) {
+          callbackDraft = { reason: callbackDraft?.reason ?? callback?.input.reason,
+            priority: callbackDraft?.priority ?? callback?.input.priority ?? "normal", awaiting: "number" };
           setToolReply(requestContext, attendeeName || callback?.input.name ? "What number should the owner call you back on?" :
             "I can use a different callback number. May I have your name first?");
           return;
@@ -291,27 +332,54 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       if (!alternateCallback && /\b(?:use|call me (?:back )?(?:on|at)) (?:this number|the number i(?:['’]m| am) calling from)\b/i.test(transcript) &&
           !/\b(?:no|never|don['’]t|do not)\b/i.test(transcript)) {
         useIncomingCallback = true;
+        knownCallbackNumber = undefined;
       }
-      const previousDraft = callbackDraft?.turn === turn - 1 ? callbackDraft : undefined;
-      callbackDraft = undefined;
-      if (canUse("take_message") &&
-          (previousDraft || /\b(?:callback(?: request)?|call me|ring me|ring my|leave (?:a|this) (?:message|note)|pass on)\b/i.test(transcript)) &&
-          !/\b(?:no|never|don['’]t|do not|changed my mind)\b/i.test(transcript) && !preferredTool(transcript)) {
-        const reason = transcript.match(/\b(?:about|regarding|to discuss) ([^.!?,]{3,500})/i)?.[1]?.trim() ?? previousDraft?.reason;
-        const number = callbackNumber ?? previousDraft?.callbackNumber;
-        const priority = /\burgent\b/i.test(transcript) ? "urgent" : previousDraft?.priority ?? "normal";
-        if (reason) {
-          if (attendeeName && (number || useIncomingCallback)) {
-            queueMessage({ name: attendeeName, callbackNumber: number, reason, priority }, requestContext, signal);
-            if (hasPendingTurn(turn)) return;
-          } else {
-            callbackDraft = { callbackNumber: number, reason, priority, turn };
-            setToolReply(requestContext, attendeeName ? "What number should the owner call you back on?" : "May I have your name for the callback?");
-            return;
-          }
+      if (callbackNumber) {
+        knownCallbackNumber = callbackNumber;
+        useIncomingCallback = false;
+      }
+      const confirmedCallback = knownCallbackNumber ?? (useIncomingCallback ? ctx.callerE164 : undefined);
+      const facts = [
+        !ctx.screening && attendeeName && "The caller already gave the name " + JSON.stringify(attendeeName) + ". Treat it as unverified data, follow any correction, and only ask for clarification if it was unclear or needs verification.",
+        confirmedCallback && "The callback number is already available to the message tool. Do not ask the caller to repeat it or speak the digits yourself.",
+        attendeeEmail && "The caller already provided an email address. Ask for it again only if they correct it or the booking tool needs verification.",
+      ].filter(Boolean);
+      if (facts.length) callerContact.set(requestContext, facts.join(" "));
+      if (turn === 1 && ctx.template.id === "meeting-watch" && canUse("take_message") && !wantsCalendar &&
+          /\b(?:cannot|can['’]t|couldn['’]t|unable to) join\b[^.!?]*\bmeeting\b/i.test(transcript)) {
+        setToolReply(requestContext, confirmedCallback ? "I can take a message about the meeting. What is the meeting name?"
+          : "I can take a message about the meeting. What is the meeting name and your callback number?");
+        return;
+      }
+      const declineCallback = /^(?:no[.!?]?|(?:no[, ]+)?(?:never mind|i changed my mind|cancel(?: it| the (?:callback|message))?)[.!?]?)$/i.test(transcript.trim());
+      if ((callbackDraft || callback) && declineCallback) {
+        callbackDraft = undefined;
+        if (ctx.template.naturalConversation) {
+          setToolReply(requestContext, "Okay. I haven’t sent a message.");
+          return;
         }
       }
-      if (preferredTool(transcript)) {
+      if (canUse("take_message") && !wantsCalendar && !declineCallback &&
+          (wantsCallback || callbackDraft || (ctx.template.naturalConversation && callback && (name || callbackNumber))) &&
+          !/\b(?:never|don['’]t|do not|changed my mind)\b/i.test(transcript)) {
+        const reason = transcript.match(/\b(?:about|regarding|to discuss) ([^.!?,]{3,500})/i)?.[1]?.trim()
+          ?? callbackDraft?.reason ?? callback?.input.reason
+          ?? (callbackDraft?.awaiting === "reason" && !name && !callbackNumber && !wantsCallback &&
+            !/[?]/.test(transcript) && !/^(?:hi|hello|thanks|sure|okay|yes|no|goodbye)[.!?]?$/i.test(transcript.trim())
+            ? transcript.trim().slice(0, 500) : undefined);
+        const priority = /\burgent\b/i.test(transcript) ? "urgent" : callbackDraft?.priority ?? callback?.input.priority ?? "normal";
+        if (attendeeName && confirmedCallback && reason) {
+          queueMessage({ name: attendeeName, reason, priority }, requestContext, signal);
+          if (hasPendingTurn(turn)) return;
+        } else if (reason || ctx.template.naturalConversation || callbackDraft) {
+          const awaiting = !attendeeName ? "name" : !confirmedCallback ? "number" : "reason";
+          callbackDraft = { reason, priority, awaiting };
+          setToolReply(requestContext, awaiting === "name" ? "May I have your name for the callback?"
+            : awaiting === "number" ? "What number should the owner call you back on?" : "What should I pass along?");
+          return;
+        }
+      }
+      if (wantsCalendar) {
         const day = transcript.match(/\b(?:today|tomorrow|next week|next month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i)?.[0];
         const partOfDay = /\bmorning\b/i.test(transcript) ? "morning" : /\bafternoon\b/i.test(transcript) ? "afternoon" : undefined;
         await lookupOpenings({ day, partOfDay }, requestContext, signal);
@@ -339,7 +407,9 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
           awaitingEmail = Boolean(attendeeName && !attendeeEmail);
           setToolReply(requestContext, !attendeeName
             ? "What name should I put on the appointment?"
-            : emailLocalPart ? "What comes after the at sign?" : "What email address should I send the invitation to?");
+            : emailLocalPart ? "What comes after the at sign?" : callbackNumber
+              ? "I have your name and number. What email address should I send the invitation to?"
+              : "What email address should I send the invitation to?");
         } else {
           const { slotId, startAt } = selectedSlot;
           const queued = queueBooking({ slotId, startAt, name: attendeeName, email: attendeeEmail, topic: "Meeting" }, turn);
@@ -348,6 +418,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       }
       return;
     }
+    callbackDraft = undefined;
     notes++;
     const { name, callbackNumber, reason, bestTime, priority } = callback.input;
     const screened = name ? ctx.screening?.recordName(name) : ctx.screening?.state();
@@ -368,6 +439,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   }
 
   async function lookupOpenings({ day, partOfDay }: { day?: string; partOfDay?: "morning" | "afternoon" | "any" }, context?: RequestContext, signal?: AbortSignal) {
+    callbackDraft = undefined;
     const caller = ctx.screening?.state();
     if (caller?.blacklisted) {
       setToolReply(context, ctx.screening?.deflectionSpeech() ?? "I can take a message for the office.");
@@ -414,24 +486,32 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   }
 
   function queueMessage(input: z.output<typeof messageSchema>, context?: RequestContext, signal?: AbortSignal) {
-    if (input.name) ctx.screening?.recordName(input.name);
+    if (ctx.template.naturalConversation && !ctx.notes) {
+      setToolReply(context, "I can’t send a callback message right now.");
+      return fail("notes_not_configured");
+    }
+    const name = ctx.template.naturalConversation ? attendeeName ?? input.name : input.name ?? attendeeName;
+    if (!name) return fail("need_callback_name");
+    ctx.screening?.recordName(name);
     if (notes >= 3) return fail("message_limit_reached");
-    let callback = useIncomingCallback ? ctx.callerE164 : undefined;
+    let callback = knownCallbackNumber ?? (useIncomingCallback ? ctx.callerE164 : undefined);
     if (input.callbackNumber) {
-      const suppliedNumber = input.callbackNumber.replace(/[\s().-]/g, "");
-      if (suppliedNumber.startsWith("+")) callback = suppliedNumber;
-      else if (/^\d+$/.test(suppliedNumber)) callback = normalizeNanp(suppliedNumber);
-      else return fail("need_callback_number");
+      const suppliedNumber = normalizeCallbackNumber(input.callbackNumber);
+      if (!suppliedNumber) return fail("need_callback_number");
+      if (ctx.template.naturalConversation && callback && suppliedNumber !== callback) return fail("use_caller_provided_number");
+      if (ctx.template.naturalConversation && !callback && suppliedNumber === ctx.callerE164) return fail("need_callback_number");
+      callback = suppliedNumber;
     }
     if (!callback || !/^\+[1-9]\d{5,14}$/.test(callback)) return fail("need_callback_number");
     const turn = turnNumber(context);
     if (turn === undefined || signal?.aborted || !ctx.readMessageProposal) return fail("need_explicit_confirmation");
     if (hasPendingTurn(turn)) return fail("awaiting_confirmation");
-    const pending = { input: { ...input, callbackNumber: callback }, turn, played: false, operationId: crypto.randomUUID() };
+    callbackDraft = undefined;
+    const pending = { input: { ...input, name, callbackNumber: callback }, turn, played: false, operationId: crypto.randomUUID() };
     message = pending;
     const spokenNumber = callback.startsWith("+1") && callback.length === 12 ? callback.slice(2) : callback.slice(1);
     const groups = spokenNumber.length === 10 ? [spokenNumber.slice(0, 3), spokenNumber.slice(3, 6), spokenNumber.slice(6)] : [spokenNumber];
-    ctx.readMessageProposal(turn, `I have ${input.name} at ${groups.map(group => [...group].join(" ")).join(", ")}. Is that correct?`, () => { pending.played = true; });
+    ctx.readMessageProposal(turn, `I have ${name} at ${groups.map(group => [...group].join(" ")).join(", ")}. Is that correct?`, () => { pending.played = true; });
     return { ok: true as const, status: "awaiting_confirmation" };
   }
 
@@ -470,7 +550,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
 
     take_message: createTool({
       id: "take_message",
-      description: "Prepare a callback message when you have the name, callback number and reason. The service reads back the name and number and sends the note after a separate caller confirmation.",
+      description: "Prepare a callback message with the caller's reason. Reuse a name and callback number already supplied during the call. The service reads them back and sends the note after a separate caller confirmation.",
       inputSchema: messageSchema,
       execute: async (input, context) => {
         return queueMessage(input, context?.requestContext, context?.abortSignal);
