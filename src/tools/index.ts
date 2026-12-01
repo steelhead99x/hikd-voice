@@ -5,10 +5,10 @@
  * here runs commands, fetches caller-supplied URLs or reads files.
  */
 import type { RequestContext } from "@mastra/core/request-context";
-import { consumeBookingConfirmation, setToolReply, turnNumber } from "../agent/turn.ts";
+import { callerRequestedHangup, consumeBookingConfirmation, setToolReply, turnNumber } from "../agent/turn.ts";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import type { Screening } from "../assistant/screening.ts";
+import { callerNameFromIntroduction, type Screening } from "../assistant/screening.ts";
 import { CalendarRequestError, describeSlot, type CalendarClient, type Slot } from "../calendar/client.ts";
 import { areaCodeInfo, normalizeNanp } from "../lookup/area-code.ts";
 import { requestFeeder, type FeederAction } from "../lookup/feeder.ts";
@@ -75,6 +75,7 @@ function fail(reason: string) {
 export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   const callerTz = ctx.callerE164 ? areaCodeInfo(ctx.callerE164)?.timeZone : undefined;
   let lastSlots: Slot[] = [];
+  let selectedSlot: Slot | undefined;
   let proposal: WriteProposal<Booking> | undefined;
   let message: WriteProposal<CallbackMessage> | undefined;
   let feeder: Proposal<Exclude<FeederAction, { action: "watch_yard" }>> | undefined;
@@ -111,6 +112,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   let notes = 0;
   let attendeeName: string | undefined;
   let attendeeEmail: string | undefined;
+  let emailLocalPart: string | undefined;
+  let awaitingEmail = false;
   let useIncomingCallback = false;
   let callbackDraft: { callbackNumber?: string; reason?: string; priority: "normal" | "urgent"; turn: number } | undefined;
   let solicitation = false;
@@ -129,14 +132,15 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
 
   function preferredTool(transcript: string): "get_available_times" | undefined {
     if (!canUse("get_available_times") || solicitation ||
-        /\b(?:no|never|don['’]t|do not|skip|already checked|changed my mind)\b/i.test(transcript)) return;
+        /\b(?:no|never|don['’]t|do not|skip|already checked|changed my mind|cancel|reschedule)\b/i.test(transcript)) return;
     if (/\b(?:check|look|find|see)\b[^.!?]*\b(?:calendar|availability|openings?|open times?|available (?:meeting |appointment )?times?)\b/i.test(transcript)) {
       return "get_available_times";
     }
     if (/\b(?:can|could|would|please)\b[^.!?]*\b(?:meet(?:ing)?|appointment|speak with)\b/i.test(transcript) &&
         /\b(?:today|tomorrow|next week|next month)\b/i.test(transcript)) return "get_available_times";
-    if (/\b(?:like to|want to|need to) (?:book|schedule|arrange)\b[^.!?]*\b(?:meeting|appointment|call)\b/i.test(transcript) &&
-        /\b(?:today|tomorrow|next week|next month)\b/i.test(transcript)) return "get_available_times";
+    if (/(?:^\s*(?:please )?|\b(?:like to|want to|need to|can you|could you|would you|can i|could i) (?:please )?)(?:book|schedule|arrange|set up)\b[^.!?]*\b(?:meetings?|appointments?|call)\b/i.test(transcript)) {
+      return "get_available_times";
+    }
     return undefined;
   }
 
@@ -204,7 +208,10 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       setToolReply(requestContext, accepted ? "The feeder accepted the request." : "I couldn’t confirm the feeder request.");
       return;
     }
-    if (booking?.played && booking.turn + 1 === turn && consumeBookingConfirmation(requestContext)) {
+    if (booking?.played && booking.turn + 1 === turn && consumeBookingConfirmation(requestContext, true)) {
+      selectedSlot = undefined;
+      awaitingEmail = false;
+      emailLocalPart = undefined;
       await commitBooking(booking, requestContext);
       return;
     }
@@ -246,17 +253,30 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         }
         return;
       }
-      const email = transcript.match(/\b[\w.+-]+(?:@| at )[\w.-]+(?:\.| dot )[a-z]{2,}\b/i)?.[0];
-      const checkedEmail = EMAIL.safeParse(email?.replace(/ at /i, "@").replace(/ dot /ig, "."));
-      if (checkedEmail.success) attendeeEmail = checkedEmail.data;
+      const emailText = transcript.replace(/ at /ig, "@").replace(/ dot /ig, ".");
+      const email = emailText.match(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i)?.[0];
+      const emailDomain = awaitingEmail && emailLocalPart &&
+        /^(?:at\s+|@\s*)([\w-]+(?:\.[\w-]+)*\.[a-z]{2,})[.!?]?$/i.exec(emailText.trim())?.[1];
+      const checkedEmail = EMAIL.safeParse(email ?? (emailDomain ? `${emailLocalPart}@${emailDomain}` : undefined));
+      if (checkedEmail.success) {
+        attendeeEmail = checkedEmail.data;
+        awaitingEmail = false;
+        emailLocalPart = undefined;
+      } else if (awaitingEmail && !/^(?:yes|no|okay|thanks|cancel|goodbye)[.!?]?$/i.test(transcript.trim())) {
+        const local = /^(?:(?:my )?email(?: address)?(?: is| in)?[,:]?\s+)?([\w+-]+(?:\.[\w+-]+)*)[.!?]?$/i.exec(emailText.trim())?.[1];
+        if (local && local.length <= 64) emailLocalPart = local;
+      }
       const introduced = /\b(?:this is|i['’]m|i am|my name is) +([^.!?]+)/i.exec(transcript)?.[1];
       const person = /(?:^|[.!?]\s+)(\p{Lu}[\p{L}'’-]+(?: +\p{Lu}[\p{L}'’-]+){1,3}?)(?= from | here\b| calling\b|[.,]|$)/u;
-      const name = person.exec(introduced ?? transcript)?.[1];
+      const bookingName = selectedSlot ? callerNameFromIntroduction(transcript.replace(/^no[,.!]?\s+/i, "")) : undefined;
+      const firstNameOnly = selectedSlot && !attendeeName && !/^(?:hi|hello|thanks|maybe|sure|okay|yes|no|cancel|goodbye)[.!?]?$/i.test(transcript.trim())
+        ? /^(\p{Lu}[\p{L}'’-]{1,39})[.!?]?$/u.exec(transcript.trim())?.[1] : undefined;
+      const name = bookingName ?? person.exec(introduced ?? transcript)?.[1] ?? firstNameOnly;
       if (name) {
         attendeeName = name;
         ctx.screening?.recordName(name);
       }
-      attendeeName ??= ctx.screening?.state().callerName;
+      attendeeName = ctx.screening?.state().callerName ?? attendeeName;
       const callbackNumber = transcript.match(spokenCallbackNumber)?.[0]?.replace(/,/g, "");
       const alternateCallback = /\b(?:number|line|phone) (?:i(?:['’]m| am) calling from (?:is|belongs to)|is|belongs to) (?:shared|reception|the office)\b/i.test(transcript) ||
         /\b(?:use (?:a different|another|my own|my direct) (?:phone |callback )?(?:number|line)|(?:call|ring) me (?:at|on) (?:a different|another) (?:number|line))\b/i.test(transcript);
@@ -291,25 +311,40 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
           }
         }
       }
-      if (canUse("book_meeting") && attendeeEmail && attendeeName && bookings < 2 &&
-          !/\b(?:no|never|don['’]t|do not|changed my mind)\b/i.test(transcript) &&
-          /\b(?:choose|prefer|take|go with|go for|works?)\b/i.test(transcript)) {
-        const order = /\b(earlier|first|second|later|last)\b[^.!?]*\b(?:time|opening|slot)\b/i.exec(transcript)?.[1]?.toLowerCase();
-        const slot = order === "earlier" || order === "first" ? lastSlots[0]
-          : order === "second" ? lastSlots[1]
-          : order === "later" || order === "last" ? lastSlots.at(-1) : undefined;
-        if (slot && !booking && !pendingFeeder) {
-          const queued = queueBooking({ slotId: slot.slotId, startAt: slot.startAt, name: attendeeName, email: attendeeEmail, topic: "Meeting" }, turn);
-          if (!queued.ok && queued.reason === "caller_not_eligible") {
-            setToolReply(requestContext, ctx.screening?.deflectionSpeech() ?? "I can take a message for the office.");
-          }
-          return;
-        }
-      }
       if (preferredTool(transcript)) {
         const day = transcript.match(/\b(?:today|tomorrow|next week|next month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i)?.[0];
         const partOfDay = /\bmorning\b/i.test(transcript) ? "morning" : /\bafternoon\b/i.test(transcript) ? "afternoon" : undefined;
-        await lookupOpenings({ day, partOfDay }, requestContext);
+        await lookupOpenings({ day, partOfDay }, requestContext, signal);
+        return;
+      }
+      if (selectedSlot && /^(?:no[.!]?|(?:no[, ]+)?(?:never mind|i changed my mind|cancel(?: it| the appointment)?)[.!]?)$/i.test(transcript.trim())) {
+        selectedSlot = undefined;
+        awaitingEmail = false;
+        emailLocalPart = undefined;
+        setToolReply(requestContext, "Okay. I haven’t booked an appointment.");
+        return;
+      }
+      if (canUse("book_meeting") && !pendingFeeder && (selectedSlot || lastSlots.length) &&
+          !/\b(?:never|don['’]t|do not|changed my mind)\b/i.test(transcript)) {
+        const slot = selectOfferedSlot(lastSlots, transcript, ctx.template.businessTimeZone, callerTz);
+        if (slot) selectedSlot = slot;
+        if (!selectedSlot || (booking && !slot && !name && !checkedEmail.success)) return;
+        if (ctx.screening?.state().blacklisted) {
+          selectedSlot = undefined;
+          setToolReply(requestContext, ctx.screening.deflectionSpeech());
+        } else if (bookings >= 2) {
+          selectedSlot = undefined;
+          setToolReply(requestContext, "I can’t book another appointment on this call.");
+        } else if (!attendeeName || !attendeeEmail) {
+          awaitingEmail = Boolean(attendeeName && !attendeeEmail);
+          setToolReply(requestContext, !attendeeName
+            ? "What name should I put on the appointment?"
+            : emailLocalPart ? "What comes after the at sign?" : "What email address should I send the invitation to?");
+        } else {
+          const { slotId, startAt } = selectedSlot;
+          const queued = queueBooking({ slotId, startAt, name: attendeeName, email: attendeeEmail, topic: "Meeting" }, turn);
+          if (!queued.ok) setToolReply(requestContext, "I couldn’t prepare that booking. I can take a message instead.");
+        }
       }
       return;
     }
@@ -332,7 +367,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     setToolReply(requestContext, replies[result]);
   }
 
-  async function lookupOpenings({ day, partOfDay }: { day?: string; partOfDay?: "morning" | "afternoon" | "any" }, context?: RequestContext) {
+  async function lookupOpenings({ day, partOfDay }: { day?: string; partOfDay?: "morning" | "afternoon" | "any" }, context?: RequestContext, signal?: AbortSignal) {
     const caller = ctx.screening?.state();
     if (caller?.blacklisted) {
       setToolReply(context, ctx.screening?.deflectionSpeech() ?? "I can take a message for the office.");
@@ -344,26 +379,34 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     }
     if (solicitation) return fail("calendar_disabled_for_solicitation");
     lastSlots = [];
+    selectedSlot = undefined;
+    awaitingEmail = false;
+    emailLocalPart = undefined;
     if (!ctx.calendar) {
       setToolReply(context, "I can’t access the calendar right now. I can take a message instead.");
       return fail("calendar_not_configured");
     }
     try {
-      const { slots } = await ctx.calendar.slots();
+      const { slots } = await ctx.calendar.slots(signal);
+      if (signal?.aborted) return fail("calendar_lookup_cancelled");
 
       const tz = callerTz ?? ctx.template.businessTimeZone;
       const filtered = slots.filter((s) => matchesPreference(s, tz, day, partOfDay));
-      const pick = [...(filtered.length ? filtered : slots)].sort((a, b) => a.startAt - b.startAt).slice(0, 3);
+      const pick = [...(filtered.length ? filtered : slots)].sort((a, b) => a.startAt - b.startAt)
+        .slice(0, ctx.template.naturalConversation ? 2 : 3);
       lastSlots = pick;
       const times = pick.map((s) => ({ slotId: s.slotId, startAt: s.startAt, say: s.spoken?.trim() || describeSlot(s, callerTz, ctx.template.businessTimeZone) }));
+      const intro = !filtered.length && (day || (partOfDay && partOfDay !== "any"))
+        ? "I don’t see an opening at the time you asked for. I can offer " : "I have ";
       setToolReply(context, !times.length ? "I don’t see any open times. Would you like to leave a message?"
-        : `I have ${times.map(({ say }) => say).join(" or ")}. Which opening works for you?`);
+        : `${intro}${times.map(({ say }) => say).join(" or ")}. Which opening works for you?`);
       return {
         ok: true as const,
         matchedPreference: filtered.length > 0,
         times,
       };
     } catch (error) {
+      if (signal?.aborted) return fail("calendar_lookup_cancelled");
       logCalendarFailure("slots", error);
       setToolReply(context, "I can’t access the calendar right now. I can take a message instead.");
       return fail("calendar_unavailable");
@@ -402,7 +445,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         partOfDay: z.enum(["morning", "afternoon", "any"]).optional(),
       }),
       execute: async ({ day, partOfDay }, context) => {
-        return lookupOpenings({ day, partOfDay }, context?.requestContext);
+        return lookupOpenings({ day, partOfDay }, context?.requestContext, context?.abortSignal);
       },
     }),
 
@@ -501,7 +544,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       id: "end_call",
       description: "Hang up after your current sentence. Use once the caller is done, or to close an abusive call.",
       inputSchema: z.object({ reason: z.enum(["done", "abusive", "spam", "wrong_number", "other"]) }),
-      execute: async ({ reason }) => {
+      execute: async ({ reason }, context) => {
+        if (ctx.template.naturalConversation && !callerRequestedHangup(context?.requestContext)) return fail("caller_still_engaged");
         ctx.endCall(reason);
         return { ok: true as const };
       },
@@ -513,6 +557,42 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     if (allowed.has(name)) (out as Record<string, unknown>)[name] = all[name];
   }
   return { tools: out, completeConfirmation, preferredTool };
+}
+
+/** Resolve only a single, previously offered opening. Ambiguous clock times require clarification. */
+function selectOfferedSlot(slots: Slot[], transcript: string, businessTz: string, callerTz?: string): Slot | undefined {
+  const text = transcript.trim().toLowerCase();
+  const ordinals = [...text.matchAll(/\b(first|second|third|earlier|later|last)\b/g)];
+  if (ordinals.length === 1 && (/^(?:the )?(?:first|second|third|earlier|later|last)(?: (?:one|time|opening|slot))?[.!?]?$/.test(text) ||
+      (/\b(?:choose|prefer|take|go with|go for|works?|book)\b/.test(text) && /\b(?:one|time|opening|slot)\b/.test(text)))) {
+    const order = ordinals[0]![1];
+    return order === "second" ? slots[1] : order === "third" ? slots[2]
+      : order === "later" || order === "last" ? slots.at(-1) : slots[0];
+  }
+  if (ordinals.length || /\b(?:or|between|before|after|instead of)\b/.test(text)) return;
+  const time = /(?:\bat\s+|\b)(\d{1,2}):(\d{2})(?:\s*([ap])\.?m\.?)?\b|\bat\s+(\d{1,2})(?:\s*([ap])\.?m\.?)?\b/.exec(text);
+  if (!time) return;
+  const hour = Number(time[1] ?? time[4]);
+  const minute = Number(time[2] ?? 0);
+  const meridiem = time[3] ?? time[5];
+  if (minute > 59 || (meridiem ? hour < 1 || hour > 12 : hour > 23)) return;
+  const day = text.match(/\b(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/)?.[0];
+  const zone = /\b(?:pt|pdt|pst|pacific)\b/.test(text) ? "America/Los_Angeles"
+    : /\b(?:et|edt|est|eastern)\b/.test(text) ? "America/New_York"
+      : /\b(?:ct|cdt|cst|central)\b/.test(text) ? "America/Chicago"
+        : /\b(?:mt|mdt|mst|mountain)\b/.test(text) ? "America/Denver" : undefined;
+  const matching = slots.filter((slot) => {
+    const tz = zone ?? (slot.spoken ? businessTz : callerTz ?? businessTz);
+    if (day && !matchesPreference(slot, tz, day)) return false;
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(new Date(slot.startAt * 1000));
+    const slotHour = Number(parts.find((part) => part.type === "hour")?.value);
+    const slotMinute = Number(parts.find((part) => part.type === "minute")?.value);
+    const hourMatches = meridiem ? slotHour === (hour % 12) + (meridiem === "p" ? 12 : 0)
+      : hour >= 13 || hour === 0 ? slotHour === hour : slotHour % 12 === hour % 12;
+    return hourMatches && slotMinute === minute;
+  });
+  return matching.length === 1 ? matching[0] : undefined;
 }
 
 function matchesPreference(s: Slot, tz: string, day?: string, part?: "morning" | "afternoon" | "any"): boolean {
@@ -529,8 +609,22 @@ function matchesPreference(s: Slot, tz: string, day?: string, part?: "morning" |
   const want = day.toLowerCase();
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date());
   const slotDay = `${parts.year}-${parts.month}-${parts.day}`;
+  const dayMs = 86_400_000;
+  const localToday = Date.parse(today + "T00:00:00Z");
   if (want.includes("today")) return slotDay === today;
-  if (want.includes("tomorrow")) return slotDay === new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(Date.now() + 86400_000));
+  if (want.includes("tomorrow")) return slotDay === new Date(localToday + dayMs).toISOString().slice(0, 10);
+  if (want.includes("next week")) {
+    const daysSinceMonday = (new Date(localToday).getUTCDay() + 6) % 7;
+    const monday = localToday + (7 - daysSinceMonday) * dayMs;
+    const date = Date.parse(slotDay + "T00:00:00Z");
+    return date >= monday && date < monday + 7 * dayMs;
+  }
+  if (want.includes("next month")) {
+    const next = new Date(localToday);
+    next.setUTCDate(1);
+    next.setUTCMonth(next.getUTCMonth() + 1);
+    return slotDay.slice(0, 7) === next.toISOString().slice(0, 7);
+  }
   const wd = String(parts.weekday).toLowerCase();
   for (const name of ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]) {
     if (want.includes(name)) return wd === name;

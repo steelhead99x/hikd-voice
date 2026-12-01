@@ -262,6 +262,43 @@ test("a named earlier opening uses saved contact details and still needs confirm
   assert.equal(restricted.preferredTool("Could you check the calendar?"), undefined);
 });
 
+test("an appointment request without a date keeps the offered slot while collecting details", async () => {
+  const log: Parameters<typeof fakeFetch>[0] = [];
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  let readback = "";
+  const workflow = buildTools(ctx(log, {
+    template, screening: createScreening([]),
+    readBookingProposal: (_turn, text, played) => { readback = text; played(); },
+  }), new Set(["get_available_times", "book_meeting", "end_call"]));
+  assert.match((await confirm(workflow, "I’d like to book an appointment.", 1)) ?? "", /Which opening works/);
+  assert.match((await confirm(workflow, "The first one.", 2)) ?? "", /What name/);
+  assert.match((await confirm(workflow, "My name is Pat Lee.", 3)) ?? "", /What email address/);
+  assert.match((await confirm(workflow, "My email is pat.", 4)) ?? "", /after the at sign/);
+  await confirm(workflow, "At example dot co dot uk.", 5);
+  assert.match(readback, /Pat Lee.*pat at example dot co dot uk.*Say yes/);
+  assert.equal(log.filter(({ url }) => url.endsWith("/book")).length, 0);
+  assert.match((await confirm(workflow, "Yes, book it.", 6)) ?? "", /booked your meeting/);
+  assert.equal(await confirm(workflow, "Yes, book it.", 7), undefined);
+  const bookings = log.filter(({ url }) => url.endsWith("/book"));
+  assert.equal(bookings.length, 1);
+  assert.deepEqual(bookings[0]!.body, {
+    slotId: 11, startAt: slots[0]!.startAt, name: "Pat Lee", email: "pat@example.co.uk",
+    phone: "+12125550100", topic: "Meeting",
+  });
+  assert.match(bookings[0]!.headers["idempotency-key"] ?? "", /^[a-f0-9-]{36}$/);
+});
+
+test("natural conversation refuses a model hangup while the caller is asking to book", async () => {
+  let closed = false;
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const workflow = buildTools(ctx([], { template, endCall: () => { closed = true; } }), new Set(["end_call"]));
+  assert.deepEqual(await run(workflow.tools.end_call, { reason: "done" }, "I'd like to book an appointment."),
+    { ok: false, reason: "caller_still_engaged" });
+  assert.equal(closed, false);
+  assert.equal((await run(workflow.tools.end_call, { reason: "done" }, "Goodbye.")).ok, true);
+  assert.equal(closed, true);
+});
+
 test("feeder writes require an allowed caller, an allowed target, completed readback and separate confirmation", async () => {
   const template = loadTemplates().get("moq-pro")!;
   const allowed = new Set(["feed_once"]);

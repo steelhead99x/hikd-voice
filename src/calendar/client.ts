@@ -55,12 +55,13 @@ export class CalendarRequestError extends Error {
 export class CalendarClient {
   constructor(private readonly cfg: CalendarConfig) {}
 
-  async #post(url: string, body: unknown, operationId?: string): Promise<Record<string, unknown>> {
+  async #post(url: string, body: unknown, operationId?: string, callerSignal?: AbortSignal): Promise<Record<string, unknown>> {
     const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
     if (this.cfg.authHeader && this.cfg.authValue) headers[this.cfg.authHeader] = this.cfg.authValue;
     if (this.cfg.signedBearer) headers.authorization = `Bearer ${this.cfg.signedBearer()}`;
     if (operationId) headers["idempotency-key"] = operationId;
-    const signal = AbortSignal.timeout(this.cfg.timeoutMs ?? 5000);
+    const deadline = AbortSignal.timeout(this.cfg.timeoutMs ?? 5000);
+    const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
     let res: Response;
     try {
       res = await (this.cfg.fetch ?? fetch)(url, {
@@ -79,8 +80,8 @@ export class CalendarClient {
     return j;
   }
 
-  async slots(): Promise<{ timeZone?: string; slots: Slot[] }> {
-    const j = (await this.#post(this.cfg.slotsUrl, {})) as { ok?: boolean; timeZone?: string; slots?: Slot[] };
+  async slots(signal?: AbortSignal): Promise<{ timeZone?: string; slots: Slot[] }> {
+    const j = (await this.#post(this.cfg.slotsUrl, {}, undefined, signal)) as { ok?: boolean; timeZone?: string; slots?: Slot[] };
     if (!j.ok) throw new CalendarRequestError("rejected");
     if (j.slots !== undefined && !Array.isArray(j.slots)) throw new CalendarRequestError("invalid_response");
     const slots = (j.slots ?? []).filter((s) => s && Number.isFinite(s.slotId) && Number.isFinite(s.startAt));
