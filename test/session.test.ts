@@ -10,6 +10,7 @@ import { TelephonyCodec } from "../src/telnyx/codec.ts";
 import { e2eeProvider, E2eeUnavailableError } from "../src/transport/e2ee.ts";
 import { OpenAICompatibleVoice } from "../src/voice/openai-compatible.ts";
 import { messageDeliveryClaim } from "../src/agent/turn.ts";
+import { createScreening } from "../src/assistant/screening.ts";
 import { baseEnv } from "./helpers.ts";
 
 test("sentence chunker cuts early clause, then sentences, keeps abbreviations", () => {
@@ -137,6 +138,45 @@ test("a 320 ms pause between phrases does not split one caller utterance", async
   feed(silence, 30);
   await t.waitFor(() => assert.equal(received.length, 1));
   assert.ok(received[0]! > cfg.stt.sampleRate! * 2, "STT receives both phrases and the intervening pause");
+});
+
+test("a combined introduction and request preserves the caller's name and the request", async (t) => {
+  const cfg = loadConfig(baseEnv({ TTS_FORMAT: "pcm" }));
+  const core = await loadAudioCore();
+  const codec = new TelephonyCodec(core, "PCMU", 8000);
+  const screening = createScreening([]);
+  const transcript = "My name is Taylor Morgan. I would like to know what you can help me with.";
+  const spoke: string[] = [];
+  const voice = new OpenAICompatibleVoice({
+    listening: cfg.stt, speech: cfg.tts,
+    fetch: async (_url, init) => {
+      spoke.push(JSON.parse(String(init?.body)).input);
+      return new Response(new Uint8Array(960));
+    },
+  });
+  const agent = {
+    async stream(input: string, opts: { instructions?: string; system?: string }) {
+      assert.equal(input, transcript);
+      assert.match(opts.instructions ?? "", /what this line can do/);
+      assert.match(opts.system ?? "", /Taylor Morgan/);
+      return { textStream: new ReadableStream<string>({ start(controller) {
+        controller.enqueue("I can help with meeting requests.");
+        controller.close();
+      } }) };
+    },
+  } as Agent;
+  const session = new CallSession({
+    cfg, core, codec, voice, agent, screening,
+    memory: { thread: "call", resource: "call", options: {} },
+    speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
+    send: () => {}, hangup: () => {}, log: () => {},
+  });
+  t.after(() => session.end());
+  session.start();
+  await t.waitFor(() => assert.ok(session.outputIdle));
+  session.onTranscript(transcript, 0);
+  await t.waitFor(() => assert.ok(spoke.includes("I can help with meeting requests.")));
+  assert.equal(screening.state().callerName, "Taylor Morgan");
 });
 
 test("MoQ publishing fails closed without an E2EE provider", () => {
