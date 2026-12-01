@@ -434,7 +434,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         callbackDraft = undefined;
         return;
       }
-      if (ctx.template.naturalConversation && capturedNumber?.standalone && !allowCallback && !lastSlots.length && !pendingFeeder) {
+      if (ctx.template.naturalConversation && capturedNumber?.standalone && !allowCallback && !selectedSlot && !pendingFeeder) {
         setToolReply(requestContext, "Thanks, I have your callback number.");
         return;
       }

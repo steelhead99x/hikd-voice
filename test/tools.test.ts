@@ -297,6 +297,14 @@ test("a number shared with a different request does not replace that request wit
   assert.match(callerContactInstructions(turn) ?? "", /number is already available/);
 });
 
+test("a number acknowledgment keeps openings available for the caller's next turn", async () => {
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const workflow = buildTools(ctx([], { template }), new Set(["get_available_times", "book_meeting"]));
+  assert.match(await confirm(workflow, "I'd like to book an appointment.", 1) ?? "", /Which opening works/);
+  assert.equal(await confirm(workflow, "My callback number is 202-555-0147.", 2), "Thanks, I have your callback number.");
+  assert.match(await confirm(workflow, "The first one.", 3) ?? "", /What name should I put/);
+});
+
 test("a contact-only turn blocks unrelated calendar and callback calls from the model", async () => {
   const log: Parameters<typeof fakeFetch>[0] = [];
   const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
