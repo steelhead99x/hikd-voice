@@ -22,6 +22,7 @@ export function attachTelnyxMoqBridge(opts: {
   let closed = false;
   let remoteEnded = false;
   let playback: ReturnType<typeof setTimeout> | undefined;
+  let nextPlayoutAt = 0;
   const queued: Int16Array[] = [];
   let queuedSamples = 0;
   let playoutDroppedSamples = 0;
@@ -59,7 +60,11 @@ export function attachTelnyxMoqBridge(opts: {
     }
     queuedSamples -= pcm.length;
     opts.ws.send(mediaOut(opts.codec.encode(pcm)), (error) => { if (error) close(); });
-    playback = setTimeout(play, pcm.length * 1000 / opts.codec.sampleRate).unref();
+    const duration = pcm.length * 1000 / opts.codec.sampleRate;
+    const now = performance.now();
+    // Correct timer drift without replaying accumulated packets in a burst.
+    nextPlayoutAt = Math.max(nextPlayoutAt + duration, now + duration * 0.8);
+    playback = setTimeout(play, Math.ceil(nextPlayoutAt - now)).unref();
   };
 
   opts.moq.onAudio((frame) => {
@@ -80,7 +85,10 @@ export function attachTelnyxMoqBridge(opts: {
         playoutDroppedSamples += dropped;
       }
     }
-    if (queued.length && !playback) playback = setTimeout(play, 140).unref();
+    if (queued.length && !playback) {
+      nextPlayoutAt = performance.now() + 140;
+      playback = setTimeout(play, 140).unref();
+    }
   });
   opts.moq.onEnded((reason) => {
     if (closed || opts.ws.readyState !== opts.ws.OPEN) return;
