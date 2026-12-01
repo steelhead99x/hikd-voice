@@ -15,6 +15,7 @@ import type { Logger } from "../security/redact.ts";
 import type { TelephonyCodec } from "../telnyx/codec.ts";
 import { clearOut, mediaOut } from "../telnyx/events.ts";
 import type { OpenAICompatibleVoice } from "../voice/openai-compatible.ts";
+import { phoneNumbersForSpeech } from "../voice/phone-speech.ts";
 import { SentenceChunker } from "./sentences.ts";
 import { CallRecording, recordingConsent, recordingNotice, recordingOutbox, stopRecordingRequested, type RecordingOutbox } from "../voice/recording.ts";
 
@@ -441,9 +442,10 @@ export class CallSession {
         const mark = onPlayed ? () => { played = true; onFrame?.(); } : onFrame;
         try {
           if (signal.aborted) return;
+          const spoken = phoneNumbersForSpeech(piece);
           const audio = greetingAudio ? [await greetingAudio()]
-            : this.#d.naturalConversation ? [await this.#d.voice.synthesizePcm(piece, signal, this.#d.speaker)]
-              : this.#d.voice.streamPcm(piece, signal, this.#d.speaker);
+            : this.#d.naturalConversation ? [await this.#d.voice.synthesizePcm(spoken, signal, this.#d.speaker)]
+              : this.#d.voice.streamPcm(spoken, signal, this.#d.speaker);
           for await (const { pcm, sampleRate } of audio) {
             if (signal.aborted || this.#state === "ended") return;
             this.#enqueue(pcm, sampleRate, mark);

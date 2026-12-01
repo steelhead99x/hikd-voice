@@ -35,6 +35,10 @@ test("delivery uncertainty remains distinct from an unsupported success claim", 
 
 for (const scenario of [
   { name: "natural reply uses one continuous synthesis", transcript: "What can you help me with?", draft: "I can book appointments. I can also chat or take a message.", expected: /^I can book appointments\. I can also chat or take a message\.$/, calls: 1, natural: true },
+  { name: "formatted callback numbers are spoken as digits", transcript: "What number did you get?", draft: "I have 305-555-0170.", expected: /^I have three zero five, five five five, zero one seven zero\.$/, calls: 1, natural: true },
+  { name: "grouped readback digits reach synthesis as words", transcript: "Read the number back.", draft: "I have 3 0 5, 5 5 5, 0 1 7 0.", expected: /^I have three zero five, five five five, zero one seven zero\.$/, calls: 1, natural: true },
+  { name: "a compact number with a phone label keeps its country code", transcript: "How can the owner reach me?", draft: "The callback number is +13055550170.", expected: /^The callback number is plus one, three zero five, five five five, zero one seven zero\.$/, calls: 1 },
+  { name: "a long unlabelled reference stays numeric", transcript: "What is the reference?", draft: "Your reference is 3055550170.", expected: /^Your reference is 3055550170\.$/, calls: 1 },
   { name: "empty model reply", transcript: "Can you help me?", draft: "", expected: /couldn’t confirm the result/, calls: 1 },
   { name: "unverified success", transcript: "Can you save a message?", draft: "I've saved your message for the owner.", expected: /couldn’t confirm the result/, calls: 1 },
   { name: "serialized tool directive", transcript: "Can you help me?", draft: "[call end_call with arguments reason done]", expected: /couldn’t confirm the result/, calls: 1 },
