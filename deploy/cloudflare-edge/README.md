@@ -20,7 +20,7 @@ The live Durable Object name is `vps-20261130-telnyx` (not `vps`). The retired
 tracks, and its object record cannot be deleted via the Cloudflare API.
 
 `wrangler secret put` deploys a new Worker version but does not restart a
-running container. The stub fingerprints the container env and recycles the
-container on the next request when that fingerprint changes, so secret and
-env updates take effect without renaming the Durable Object.
+running container. The stub fingerprints the immutable image reference and the
+container environment. The next request recycles the container when either
+changes. Concurrent requests share the same startup and readiness check.
 
