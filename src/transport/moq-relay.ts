@@ -17,6 +17,7 @@ import * as Moq from "@moq/net";
 import type { IncomingCall, MediaFrame, TransportSession } from "./types.ts";
 import type { TrackCipher } from "./e2ee.ts";
 import { looksLikePlaintextEnvelope } from "./rind-e2ee.ts";
+import { FrameOrder } from "./frame-order.ts";
 
 export function protectPayload(cipher: TrackCipher | undefined, plaintext: Uint8Array): Uint8Array {
   if (!cipher) return plaintext;
@@ -219,6 +220,15 @@ export interface HostedMoqSessionOptions extends MoqRelayConnectOptions {
   cipher?: TrackCipher;
   /** Per-direction ciphers (preferred). send/recv are chosen from request vs response by role. */
   ciphers?: { request: TrackCipher; response: TrackCipher };
+  onMediaStats?: (stats: MoqMediaStats) => void;
+}
+
+export interface MoqMediaStats {
+  received: number;
+  reordered: number;
+  missing: number;
+  late: number;
+  abandonedGroups: number;
 }
 
 export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): Promise<TransportSession & { close: () => void; relay: MoqRelayConnection }> {
@@ -236,7 +246,8 @@ export async function createHostedMoqTransport(opts: HostedMoqSessionOptions): P
   broadcast.announce();
 
   const remote = relay.consumeOrigin.request(subscribePath, { announced: true });
-  const session = attachSession(opts.call, track, remote, sessionCloser(track, broadcast, relay), { send: sendCipher, recv: recvCipher });
+  const session = attachSession(opts.call, track, remote, sessionCloser(track, broadcast, relay),
+    { send: sendCipher, recv: recvCipher }, opts.onMediaStats);
   return Object.assign(session, { relay });
 }
 
@@ -262,6 +273,7 @@ function attachSession(
   remote: { active: Moq.Signals.Getter<Moq.Broadcast.Consumer | undefined> },
   onClose: () => void,
   ciphers?: { send?: TrackCipher; recv?: TrackCipher },
+  onMediaStats?: (stats: MoqMediaStats) => void,
 ): TransportSession & { close: () => void } {
   let audioHandler: ((frame: MediaFrame) => void) | undefined;
   let endedHandler: ((reason: string) => void) | undefined;
@@ -273,6 +285,15 @@ function attachSession(
     endedHandler?.(reason);
   };
 
+  // Our media publisher writes exactly one frame per group. A stalled group
+  // cannot block reading newer groups or force out-of-order PCM into STT.
+  const pending = new Map<number, { group: Moq.Group.Consumer; done: Promise<void> }>();
+  let abandonedGroups = 0;
+  const order = new FrameOrder<MoqEnvelope>(0, 60, (msg) => {
+    if (msg.type === "audio") audioHandler?.({ pcm16: msg.pcm16, sampleRate: msg.sampleRate, timestampMs: msg.timestampMs });
+    if (msg.type === "end") endFromRemote(msg.reason ?? "remote_end");
+  });
+
   void (async () => {
     try {
       const active = await waitForActive(remote, 15_000);
@@ -280,17 +301,26 @@ function attachSession(
       for (;;) {
         const group = await sub.recvGroup();
         if (!group) break;
-        for (;;) {
-          const frame = await group.readFrame();
-          if (!frame) break;
-          const msg = decodeEnvelope(unprotectPayload(ciphers?.recv, frame.payload));
-          if (msg.type === "audio") audioHandler?.({ pcm16: msg.pcm16, sampleRate: msg.sampleRate, timestampMs: msg.timestampMs });
-          else if (msg.type === "end") {
-            endFromRemote(msg.reason ?? "remote_end");
-            return;
-          }
+        while (pending.size >= 32) {
+          const [sequence, entry] = pending.entries().next().value!;
+          pending.delete(sequence);
+          abandonedGroups++;
+          entry.group.close();
         }
+        const done = group.readFrame().then((frame) => {
+          if (!closed && remoteEnd === undefined && pending.has(group.sequence) && frame) {
+            order.push(group.sequence, decodeEnvelope(unprotectPayload(ciphers?.recv, frame.payload)));
+          }
+        }, () => { if (!closed && pending.has(group.sequence)) abandonedGroups++; })
+          .catch(() => endFromRemote("invalid_moq_media"))
+          .finally(() => {
+            pending.delete(group.sequence);
+            group.close();
+          });
+        pending.set(group.sequence, { group, done });
       }
+      await Promise.all([...pending.values()].map(({ done }) => done));
+      order.finish();
       endFromRemote("remote_track_closed");
     } catch (err) {
       endFromRemote(err instanceof Error ? err.message : String(err));
@@ -300,7 +330,11 @@ function attachSession(
   const close = () => {
     if (closed) return;
     closed = true;
+    order.close();
+    for (const { group } of pending.values()) group.close();
+    pending.clear();
     onClose();
+    onMediaStats?.({ ...order.stats, abandonedGroups });
   };
 
   return {

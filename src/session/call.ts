@@ -275,8 +275,11 @@ export class CallSession {
     }
     this.#d.log("info", "caller said", { transcript: text });
     const requestContext = voiceTurnContext(text, this.#turnNumber);
-    const introduced = this.#d.screening && !this.#d.screening.state().nameCollected
-      ? callerNameFromIntroduction(text) : undefined;
+    const needsName = this.#d.screening && !this.#d.screening.state().nameCollected;
+    const standaloneName = needsName ? callerNameFromIntroduction(text) : undefined;
+    const introAndRequest = needsName && !standaloneName ? /^(.+?[.!?])\s+(\S.*)$/s.exec(text) : null;
+    const introduced = standaloneName ?? (introAndRequest ? callerNameFromIntroduction(introAndRequest[1]!) : undefined);
+    const requestText = introduced && introAndRequest ? introAndRequest[2]! : text;
     const blocked = introduced && this.#d.screening?.recordName(introduced).blacklisted;
     const caller = this.#d.screening?.state();
     const asksPublicWork = /\bwhat (?:kind|type) of work does (?:he|the owner|[a-z]+) do\b|\bwhat does (?:he|the owner|[a-z]+) do (?:for work|for a living|professionally)\b/i.test(text);
@@ -301,7 +304,7 @@ export class CallSession {
     };
     const publicWork = caller?.nameCollected && !caller.blacklisted && asksPublicWork ? this.#d.cfg.agent.publicWork : undefined;
     const reply = protectedReply ?? toolReply(requestContext) ??
-      (introduced ? `Hi ${introduced}. How can I help?` : publicWork);
+      (standaloneName ? `Hi ${standaloneName}. How can I help?` : publicWork);
     const speakReadback = (readback: { text: string; onPlayed: () => void }) => {
       said.push(readback.text);
       firstClause ??= performance.now();
@@ -313,7 +316,7 @@ export class CallSession {
       speakReadback(this.#readback);
     } else {
       const preferredTool = this.#d.preferredTool?.(text);
-      const aboutLine = /^(?:(?:before we start|first)[,.]?\s+)?(?:what can you (?:do|help me with)(?: on this line)?|how can you help(?: me)?)[?.!]?$/i.test(text);
+      const aboutLine = /^(?:(?:before we start|first)[,.]?\s+)?(?:what can you (?:do|help me with)(?: on this line)?|how can you help(?: me)?|i (?:want|would like) to know what you can help me with)[?.!]?$/i.test(requestText);
       const cfg = this.#d.cfg;
       const available = [
         cfg.calendar && cfg.allowedTools.has("get_available_times") ? "check for open meeting times" : "discuss meeting requests",

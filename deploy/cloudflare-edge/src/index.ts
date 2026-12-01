@@ -50,26 +50,31 @@ const ENV_GEN_KEY = "container_env_generation";
  */
 const LIVE_DO_NAME = "vps-20261130-telnyx";
 
-/** SHA-256 hex of the container env map. Never log this value. */
-async function envFingerprint(env: Env): Promise<string> {
-  const payload = containerEnv(env);
-  const canonical = Object.keys(payload)
-    .sort()
-    .map((k) => `${k}=${payload[k] ?? ""}`)
-    .join("\n");
+/** Hash the immutable image reference and the runtime environment. Never log this value. */
+async function containerFingerprint(image: string, env: Record<string, string>): Promise<string> {
+  const canonical = JSON.stringify([image, Object.keys(env).sort().map((key) => [key, env[key]])]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+type EdgeContainer = NonNullable<DurableObject["ctx"]["container"]>;
+
 export class HikdVoiceEdge extends DurableObject<Env> {
+  private startup?: Promise<EdgeContainer>;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
   }
 
-  private async startAndWait(): Promise<NonNullable<DurableObject["ctx"]["container"]>> {
+  private ready(): Promise<EdgeContainer> {
+    return this.startup ??= this.startAndWait().finally(() => { this.startup = undefined; });
+  }
+
+  private async startAndWait(): Promise<EdgeContainer> {
     const container = this.ctx.container;
     if (!container) throw new Error("container binding missing");
-    const gen = await envFingerprint(this.env);
+    const image = container.images.base;
+    const env = containerEnv(this.env);
+    const gen = await containerFingerprint(image, env);
     const prev = await this.ctx.storage.get<string>(ENV_GEN_KEY);
     if (container.running && prev !== gen) {
       const c = container as typeof container & { destroy?: () => Promise<void> };
@@ -80,14 +85,14 @@ export class HikdVoiceEdge extends DurableObject<Env> {
         /* still wait for running to clear */
       }
       for (let i = 0; i < 40 && container.running; i++) await scheduler.wait(250);
-      if (container.running) throw new Error("container did not recycle after env change");
+      if (container.running) throw new Error("container did not recycle after image or env change");
     }
     if (!container.running) {
       container.start({
-        image: container.images.base,
+        image,
         enableInternet: true,
         instance: "basic",
-        env: containerEnv(this.env),
+        env,
       });
       await this.ctx.storage.put(ENV_GEN_KEY, gen);
     }
@@ -113,7 +118,7 @@ export class HikdVoiceEdge extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const container = await this.startAndWait();
+    const container = await this.ready();
     const url = new URL(request.url);
     url.protocol = "http:";
     url.host = "container";

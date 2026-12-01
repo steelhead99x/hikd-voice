@@ -24,7 +24,7 @@ import {
   type TrackPublisher,
 } from "../gpu/control.ts";
 import { verifyTelnyxSignature } from "../security/ed25519.ts";
-import { jsonLogger, type Logger } from "../security/redact.ts";
+import { jsonLogger, shortCallId, type Logger } from "../security/redact.ts";
 import { RateLimiter } from "../security/rate-limit.ts";
 import { checkStreamToken, mintStreamToken, StreamTokenLedger } from "../security/stream-token.ts";
 import { TelnyxClient } from "../telnyx/client.ts";
@@ -216,6 +216,7 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
         call: { transport: "moq", callId: ev.callControlId, from: ev.from, to: ev.to },
         role: "caller",
         ciphers: callTrackCiphers(rind, root, ev.callControlId),
+        onMediaStats: (stats) => log("info", "moq media", { call: shortCallId(ev.callControlId), ...stats }),
       });
       call.moq = moq;
       await moq;
@@ -249,6 +250,7 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       call: { transport: "moq", callId: call.callId, from: call.from, to: call.to },
       role: "caller",
       ciphers: callTrackCiphers(rind, root, call.callId),
+      onMediaStats: (stats) => log("info", "moq media", { call: shortCallId(call.callId), ...stats }),
     }));
     const publishOffer = () => {
       if (flushPendingOffer(call)) log("info", "offer published", { framework: call.framework, gpu: call.gpuId });
@@ -257,6 +259,7 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       ws,
       codec,
       moq,
+      onMediaStats: (stats) => log("info", "telnyx media", { call: shortCallId(call.callId), ...stats }),
       onStart: publishOffer,
       onClose: () => {
         const c = pending.get(call.callId);
@@ -369,6 +372,7 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
           call: { transport: "moq", callId, from, to },
           role: "caller",
           ciphers: callTrackCiphers(rind, root, callId),
+          onMediaStats: (stats) => log("info", "moq media", { call: shortCallId(callId), ...stats }),
         });
         call.moq = moq;
         await moq;

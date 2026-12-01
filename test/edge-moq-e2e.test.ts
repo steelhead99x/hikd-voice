@@ -134,7 +134,10 @@ test("Telnyx media round-trips through the edge, real moq.pro, and a mock GPU fo
     const wsUrl = `ws://127.0.0.1:${port}${tokenUrl.pathname}?${tokenUrl.searchParams.toString()}`;
     const ws = new WebSocket(wsUrl);
     const back: string[] = [];
-    ws.on("message", (data) => back.push(data.toString()));
+    ws.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      if (message.event === "media") back.push(message.media.payload);
+    });
     await new Promise<void>((resolve, reject) => {
       ws.once("open", () => resolve());
       ws.once("error", reject);
@@ -144,11 +147,14 @@ test("Telnyx media round-trips through the edge, real moq.pro, and a mock GPU fo
       if (ws.readyState === ws.OPEN) ws.send(mediaOut(payload));
     }, 200);
     try {
-      await waitFor(() => {
-        const hit = back.some((line) => line.includes("media") && line.includes("payload"));
-        if (!hit) throw new Error(`no media echo yet (${back.length} frames)`);
-        return true;
-      }, 30_000);
+      await waitFor(() => assert.ok(back.length, "no media echo yet"), 30_000);
+      clearInterval(pump);
+      const markers = [700, 900, 1100, 1300].map(freq => codec.encode(tone(160, freq)));
+      const expected = markers.map(frame => codec.encode(codec.decode(frame)));
+      for (const chunk of [2, 1, 4, 3]) {
+        ws.send(JSON.stringify({ event: "media", media: { track: "inbound", chunk, payload: markers[chunk - 1] } }));
+      }
+      await waitFor(() => assert.deepEqual(back.filter(frame => expected.includes(frame)), expected), 5_000);
     } finally {
       clearInterval(pump);
       ws.close();

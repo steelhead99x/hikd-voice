@@ -5,6 +5,8 @@
 import type { WebSocket } from "ws";
 import type { TelephonyCodec } from "../telnyx/codec.ts";
 import { parseMediaFrame, mediaOut, clearOut } from "../telnyx/events.ts";
+import { FrameOrder } from "../transport/frame-order.ts";
+import type { MediaFrame } from "../transport/types.ts";
 import type { TransportSession } from "../transport/types.ts";
 
 type BridgedTransport = TransportSession & { close?: () => void };
@@ -15,11 +17,24 @@ export function attachTelnyxMoqBridge(opts: {
   moq: BridgedTransport;
   onStart?: () => void;
   onClose?: () => void;
+  onMediaStats?: (stats: Record<string, number>) => void;
 }): { close: () => void } {
   let closed = false;
+  let remoteEnded = false;
+  let playback: ReturnType<typeof setTimeout> | undefined;
+  const queued: Int16Array[] = [];
+  let queuedSamples = 0;
+  let playoutDroppedSamples = 0;
+  let rateMismatches = 0;
+  const inbound = new FrameOrder<MediaFrame>(1, 40, (frame) => {
+    void opts.moq.sendAudio(frame).catch(close);
+  });
   const close = () => {
     if (closed) return;
     closed = true;
+    inbound.close();
+    clearTimeout(playback);
+    queued.length = 0;
     try {
       opts.ws.close();
     } catch {
@@ -30,22 +45,51 @@ export function attachTelnyxMoqBridge(opts: {
     } catch {
       /* already closed */
     }
+    opts.onMediaStats?.({ ...inbound.stats, playoutDroppedSamples, rateMismatches });
     opts.onClose?.();
   };
 
-  opts.moq.onAudio((frame) => {
-    if (closed || opts.ws.readyState !== opts.ws.OPEN) return;
-    const pcm = frame.sampleRate === opts.codec.sampleRate ? frame.pcm16 : frame.pcm16;
-    opts.ws.send(mediaOut(opts.codec.encode(pcm)));
-  });
-  opts.moq.onEnded(() => {
-    if (closed || opts.ws.readyState !== opts.ws.OPEN) return;
-    try {
-      opts.ws.send(clearOut());
-    } catch {
-      /* ignore */
+  const play = () => {
+    playback = undefined;
+    if (closed || opts.ws.readyState !== opts.ws.OPEN) return close();
+    const pcm = queued.shift();
+    if (!pcm) {
+      if (remoteEnded) close();
+      return;
     }
-    close();
+    queuedSamples -= pcm.length;
+    opts.ws.send(mediaOut(opts.codec.encode(pcm)), (error) => { if (error) close(); });
+    playback = setTimeout(play, pcm.length * 1000 / opts.codec.sampleRate).unref();
+  };
+
+  opts.moq.onAudio((frame) => {
+    if (closed || remoteEnded || opts.ws.readyState !== opts.ws.OPEN) return;
+    if (frame.sampleRate !== opts.codec.sampleRate) {
+      rateMismatches++;
+      return;
+    }
+    const { pcm16 } = frame;
+    const maxSamples = opts.codec.sampleRate * 0.4;
+    for (let offset = 0; offset < pcm16.length; offset += opts.codec.frameSamples) {
+      const pcm = pcm16.subarray(offset, offset + opts.codec.frameSamples);
+      queued.push(pcm);
+      queuedSamples += pcm.length;
+      while (queuedSamples > maxSamples) {
+        const dropped = queued.shift()!.length;
+        queuedSamples -= dropped;
+        playoutDroppedSamples += dropped;
+      }
+    }
+    if (queued.length && !playback) playback = setTimeout(play, 60).unref();
+  });
+  opts.moq.onEnded((reason) => {
+    if (closed || opts.ws.readyState !== opts.ws.OPEN) return;
+    if (reason === "remote_track_closed" || reason === "assistant_hangup" || reason === "remote_end") {
+      remoteEnded = true;
+      if (!playback) close();
+    } else {
+      opts.ws.send(clearOut(), () => close());
+    }
   });
 
   opts.ws.on("message", (data, isBinary) => {
@@ -54,9 +98,14 @@ export function attachTelnyxMoqBridge(opts: {
     if (f.event === "start") {
       try { opts.onStart?.(); } catch { close(); }
     } else if (f.event === "media") {
-      if (f.track && f.track !== "inbound") return;
-      const pcm = opts.codec.decode(f.payload);
-      void opts.moq.sendAudio({ pcm16: pcm, sampleRate: opts.codec.sampleRate, timestampMs: Date.now() }).catch(close);
+      if (f.track && f.track !== "inbound" && f.track !== "inbound_track") return;
+      try {
+        const frame = { pcm16: opts.codec.decode(f.payload), sampleRate: opts.codec.sampleRate, timestampMs: Date.now() };
+        if (f.chunk !== undefined && Number.isSafeInteger(f.chunk) && f.chunk > 0) inbound.push(f.chunk, frame);
+        else void opts.moq.sendAudio(frame).catch(close);
+      } catch {
+        close();
+      }
     } else if (f.event === "stop" || f.event === "error") {
       void opts.moq.sendHangup(f.event === "error" ? (f.title ?? "telnyx_error") : "telnyx_stop").catch(() => {});
       close();
