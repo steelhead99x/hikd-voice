@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
+import { WebSocketServer } from "ws";
+import { createPipecatTurnAgent } from "../src/agent/pipecat.ts";
 import { CalendarClient } from "../src/calendar/client.ts";
 import { loadTemplates } from "../src/templates/index.ts";
 import { createScreening, parseNameBlacklistText, BLACKLIST_DEFLECTION } from "../src/assistant/screening.ts";
 import { buildTools, callerContactInstructions, type CallToolContext } from "../src/tools/index.ts";
-import { toolReply, voiceTurnContext } from "../src/agent/turn.ts";
+import { blockedVoiceTurnTools, toolReply, voiceTurnContext } from "../src/agent/turn.ts";
 import { areaCodeInfo, normalizeNanp } from "../src/lookup/area-code.ts";
 import { hashCaller } from "../src/lookup/caller-id.ts";
 import { SECRET } from "./helpers.ts";
@@ -228,6 +230,33 @@ test("natural callback reuses contact details from earlier turns and sends one c
   ]);
 });
 
+test("callback spelling clarification carries forward the confirmed digits and reason", async () => {
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const posts: unknown[] = [];
+  let readback: string | undefined;
+  const workflow = buildTools(ctx([], {
+    template, screening: createScreening([]),
+    notes: { url: "https://notes.test/callback", fetch: async (_url, init) => {
+      posts.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    } },
+    readMessageProposal: (_turn, text, played) => { readback = text; played(); },
+  }), new Set(["take_message"]));
+  assert.equal(await confirm(workflow, "My name is Zoe Patel.", 1), undefined);
+  assert.equal(await confirm(workflow, "My callback number is three o three five five five o one eight five.", 2), undefined);
+  assert.equal(await confirm(workflow, "Please call me back about tomorrow’s project.", 3), undefined);
+  assert.match(readback ?? "", /Zoe Patel at 3 0 3, 5 5 5, 0 1 8 5/);
+  assert.match(await confirm(workflow, "No, my first name is spelled C as in Zebra. O E Y.", 4) ?? "", /spell your first name/);
+  assert.deepEqual(posts, []);
+  assert.equal(await confirm(workflow, "Z as in Zebra, O as in Oscar, E as in Echo, Y as in Yankee.", 5), undefined);
+  assert.match(readback ?? "", /Zoey Patel at 3 0 3, 5 5 5, 0 1 8 5/);
+  assert.match(readback ?? "", /first name is spelled Z O E Y/);
+  assert.deepEqual(posts, []);
+  assert.match(await confirm(workflow, "Yes.", 6) ?? "", /saved your message/);
+  assert.equal(posts.length, 1);
+  assert.partialDeepStrictEqual(posts[0], { name: "Zoey Patel", callbackNumber: "+13035550185", reason: "tomorrow’s project" });
+});
+
 test("natural callback requires explicit permission to use the incoming number", async () => {
   const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
   const captured: string[] = [];
@@ -256,6 +285,112 @@ test("an unconfigured natural callback declines before requesting contact detail
   assert.match(await confirm(workflow, "Please call me back about the project meeting.", 1) ?? "", /can’t send a callback/);
   assert.deepEqual(await run(workflow.tools.take_message, { reason: "Project meeting" }),
     { ok: false, reason: "notes_not_configured" });
+});
+
+test("a contact-only turn blocks unrelated calendar and callback calls from the model", async () => {
+  const log: Parameters<typeof fakeFetch>[0] = [];
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const workflow = buildTools(ctx(log, {
+    template, readMessageProposal: () => assert.fail("no callback should be proposed"),
+    readBookingProposal: () => assert.fail("no booking should be proposed"),
+    notes: { url: "https://notes.test/callback", fetch: async () => assert.fail("no callback should be sent") },
+  }), new Set(["get_available_times", "book_meeting", "take_message"]));
+  await confirm(workflow, "I’m Alex Morgan.", 1);
+  assert.match(await confirm(workflow, "Please check the calendar.", 2) ?? "", /Which opening works/);
+  const transcript = "My callback number is 202-555-0147.";
+  const requestContext = voiceTurnContext(transcript, 3);
+  await workflow.completeConfirmation(requestContext, transcript, new AbortController().signal);
+  assert.deepEqual(blockedVoiceTurnTools(requestContext), ["get_available_times", "take_message", "book_meeting"]);
+  assert.deepEqual(await workflow.tools.get_available_times!.execute!({}, { requestContext }),
+    { ok: false, reason: "calendar_intent_required" });
+  assert.deepEqual(await workflow.tools.take_message!.execute!({ reason: "The project" }, { requestContext }),
+    { ok: false, reason: "callback_intent_required" });
+  assert.deepEqual(await workflow.tools.book_meeting!.execute!({
+    slotId: 11, startAt: slots[0]!.startAt, name: "Alex Morgan", email: "guessed@example.com", topic: "Meeting",
+  }, { requestContext }), { ok: false, reason: "appointment_intent_required" });
+  assert.equal(log.length, 1, "no additional calendar request");
+  assert.equal(toolReply(requestContext), undefined);
+});
+
+test("native Pipecat ignores a disallowed calendar attempt without issuing a lookup", async (t) => {
+  const worker = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(worker, "listening");
+  t.after(() => worker.close());
+  const log: Parameters<typeof fakeFetch>[0] = [];
+  const workflow = buildTools(ctx(log), new Set(["get_available_times", "take_message", "end_call"]));
+  const transcript = "My callback number is 202-555-0147.";
+  const requestContext = voiceTurnContext(transcript, 1);
+  await workflow.completeConfirmation(requestContext, transcript, new AbortController().signal);
+  let requests = 0;
+  worker.on("connection", socket => socket.once("message", data => {
+    const request = JSON.parse(data.toString());
+    assert.deepEqual(request.tools.map((tool: { name: string }) => tool.name), ["end_call"]);
+    if (++requests === 1) {
+      socket.send(JSON.stringify({ type: "done", calls: [{ id: "call-1", name: "get_available_times", arguments: {} }] }));
+    } else {
+      assert.match(request.messages.at(-1).content, /action_not_requested/);
+      socket.send(JSON.stringify({ type: "text", text: "Got it." }));
+      socket.send(JSON.stringify({ type: "done", calls: [] }));
+    }
+  }));
+  const agent = createPipecatTurnAgent({ url: `ws://127.0.0.1:${(worker.address() as AddressInfo).port}`,
+    token: "test-token", model: "test-model" }, "Answer the caller.", workflow.tools);
+  const { textStream } = await agent.stream(transcript, { requestContext, maxSteps: 2 });
+  const reader = textStream.getReader();
+  assert.deepEqual(await reader.read(), { value: "Got it.", done: false });
+  assert.equal((await reader.read()).done, true);
+  assert.equal(requests, 2);
+  assert.deepEqual(log, []);
+  assert.equal(toolReply(requestContext), undefined);
+});
+
+test("natural availability questions and follow-ups allow a grounded calendar lookup", async () => {
+  const log: Parameters<typeof fakeFetch>[0] = [];
+  const workflow = buildTools(ctx(log), new Set(["get_available_times", "take_message"]));
+  const signal = new AbortController().signal;
+  for (const [index, transcript] of ["When is the owner free?", "What about next Thursday?"].entries()) {
+    const requestContext = voiceTurnContext(transcript, index + 1);
+    await workflow.completeConfirmation(requestContext, transcript, signal);
+    assert.deepEqual(blockedVoiceTurnTools(requestContext), ["take_message", "book_meeting"]);
+    assert.equal((await workflow.tools.get_available_times!.execute!({}, { requestContext })).ok, true);
+    assert.match(toolReply(requestContext) ?? "", /Which opening works/);
+  }
+  assert.equal(log.length, 2);
+});
+
+test("a callback request collects the caller's missing fields before playing a proposal", async () => {
+  const notes: { name: string; callbackNumber: string; reason: string }[] = [];
+  const proposals: string[] = [];
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const workflow = buildTools(ctx([], {
+    template, readMessageProposal: (_turn, text, played) => { proposals.push(text); played(); },
+    notes: { url: "https://notes.test/callback", fetch: async (_url, init) => {
+      notes.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    } },
+  }), new Set(["take_message"]));
+  const missing = [
+    ["Could you ask the owner to get back to me?", /your name/, "need_callback_name"],
+    ["Alex Morgan.", /What number/, "need_callback_number"],
+    ["202-555-0147.", /What should I pass along/, "need_callback_reason"],
+  ] as const;
+  for (const [index, [transcript, question, reason]] of missing.entries()) {
+    const requestContext = voiceTurnContext(transcript, index + 1);
+    await workflow.completeConfirmation(requestContext, transcript, new AbortController().signal);
+    assert.match(toolReply(requestContext) ?? "", question);
+    assert.deepEqual(await workflow.tools.take_message!.execute!({
+      name: "Model Invented", callbackNumber: "+12025550199", reason: "Guessed reason",
+    }, { requestContext }), { ok: false, reason });
+    assert.deepEqual(proposals, []);
+    assert.deepEqual(notes, []);
+  }
+  assert.equal(await confirm(workflow, "The maintenance window moved.", 4), undefined);
+  assert.match(proposals[0] ?? "", /Alex Morgan at 2 0 2, 5 5 5, 0 1 4 7/);
+  assert.deepEqual(notes, []);
+  assert.match(await confirm(workflow, "Yes.", 5) ?? "", /saved your message/);
+  assert.deepEqual(notes.map(({ name, callbackNumber, reason }) => ({ name, callbackNumber, reason })), [
+    { name: "Alex Morgan", callbackNumber: "+12025550147", reason: "The maintenance window moved." },
+  ]);
 });
 
 test("booking requires completed readback and a separate caller yes", async () => {

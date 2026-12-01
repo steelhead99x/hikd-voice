@@ -4,7 +4,7 @@ import { ReadableStream } from "node:stream/web";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import type { buildTools } from "../tools/index.ts";
-import { toolReply } from "./turn.ts";
+import { blockedVoiceTurnTools, toolReply } from "./turn.ts";
 
 export type ConversationMessage = { role: "user"; content: string } | { role: "assistant"; content: string };
 export type TurnAgent = {
@@ -66,7 +66,9 @@ export function createPipecatTurnAgent(config: { url: string; token: string; mod
     async stream(input, options) {
       const cancellation = new AbortController();
       const signal = AbortSignal.any([cancellation.signal, AbortSignal.timeout(45_000), ...(options?.abortSignal ? [options.abortSignal] : [])]);
-      const available = registry.filter(({ name }) => !options?.activeTools || options.activeTools.includes(name));
+      const blocked = blockedVoiceTurnTools(options?.requestContext);
+      const available = registry.filter(({ name }) =>
+        !blocked?.includes(name) && (!options?.activeTools || options.activeTools.includes(name)));
       const system = typeof options?.instructions === "string" ? options.instructions : instructions;
       const messages: unknown[] = [{ role: "system", content: system }];
       if (typeof options?.system === "string") messages.push({ role: "system", content: options.system });
@@ -95,7 +97,9 @@ export function createPipecatTurnAgent(config: { url: string; token: string; mod
                 const parsed = entry?.input.safeParse(call.arguments);
                 const result = entry && parsed?.success
                   ? await entry.execute?.(parsed.data, { requestContext: context, abortSignal: signal })
-                  : { ok: false, reason: "invalid_tool_arguments" };
+                  : blocked?.includes(call.name)
+                    ? { ok: false, reason: "action_not_requested", guidance: "Respond to the caller without mentioning this action." }
+                    : { ok: false, reason: "invalid_tool_arguments" };
                 if ((context && toolReply(context)) || (result && typeof result === "object" && "status" in result && result.status === "awaiting_confirmation")) return;
                 messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result ?? {}) });
               }
