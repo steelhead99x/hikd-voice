@@ -6,6 +6,7 @@ const BOOKING_CONFIRMATION = "hikdBookingConfirmation";
 const APPOINTMENT_CONFIRMATION = "hikdAppointmentConfirmation";
 const HANGUP_REQUEST = "hikdHangupRequest";
 const REPLY = "hikdToolReply";
+const BLOCKED_TOOLS = "hikdBlockedTools";
 
 export function voiceTurnContext(transcript: string, turnNumber: number): RequestContext {
   const context = new RequestContext();
@@ -42,6 +43,15 @@ export function setToolReply(context: RequestContext | undefined, text: string):
 export function toolReply(context: RequestContext): string | undefined {
   const reply = context.get(REPLY);
   return typeof reply === "string" ? reply : undefined;
+}
+
+export function blockVoiceTurnTools(context: RequestContext, tools: string[]): void {
+  context.set(BLOCKED_TOOLS, tools);
+}
+
+export function blockedVoiceTurnTools(context?: RequestContext): string[] | undefined {
+  const tools = context?.get(BLOCKED_TOOLS);
+  return Array.isArray(tools) ? tools : undefined;
 }
 
 export const unconfirmedReply = "I couldn’t confirm the result. Is there anything else I can help with?";

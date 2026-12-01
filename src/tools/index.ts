@@ -5,7 +5,7 @@
  * here runs commands, fetches caller-supplied URLs or reads files.
  */
 import type { RequestContext } from "@mastra/core/request-context";
-import { callerRequestedHangup, consumeBookingConfirmation, setToolReply, turnNumber } from "../agent/turn.ts";
+import { blockedVoiceTurnTools, blockVoiceTurnTools, callerRequestedHangup, consumeBookingConfirmation, setToolReply, turnNumber } from "../agent/turn.ts";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { callerNameFromIntroduction, type Screening } from "../assistant/screening.ts";
@@ -37,7 +37,16 @@ export interface CallToolContext {
 
 const EMAIL = z.string().trim().toLowerCase().email().max(254);
 const spokenCallbackNumber = /(?<!\d)(?:\+?1[ .-]?)?\(?\d[ .-]*\d[ .-]*\d\)?[, .-]*\d[ .-]*\d[ .-]*\d[, .-]*\d[ .-]*\d[ .-]*\d[ .-]*\d(?!\d)/;
-const callbackIntent = /\b(?:callback request|(?:request|need|want|like|arrange) (?:a )?(?:callback|call back)|call me|ring me|ring my|(?:take|leave|pass along) (?:a|this) (?:message|note)|pass on)\b/i;
+const callbackIntent = /\b(?:callback request|(?:request|need|want|like|arrange) (?:a )?(?:callback|call back)|call me|ring me|ring my|get back to me|give me a (?:call|ring)|(?:take|leave|pass along|pass on|send|relay) (?:a|the|this|my) (?:message|note))\b/i;
+const calendarQuestions = [
+  /\bwhen (?:is|are|can|could|would|does)\b[^.!?]{0,70}\b(?:available|free|open|meet|work|suit)\b/i,
+  /\b(?:what|which|any) (?:open |available )?(?:slots?|openings?|availability)\b|\bhave (?:an |any )?open (?:slots?|times?)\b/i,
+  /\b(?:what|which) times?\b[^.!?]{0,50}\b(?:available|free|open|work|suit)\b/i,
+  /\b(?:is|are|would|could)\b[^.!?]{0,65}\b(?:free|available|work|suit)\b[^.!?]{0,30}\b(?:today|tomorrow|next week|next month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i,
+];
+const calendarAlternative = /^(?:no[, ]+)?(?:(?:what|how) about|(?:can|could) (?:we|you|he|she) do) (?:this |next )?(?:today|tomorrow|next week|morning|afternoon|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\b(?:different|other|more) (?:slots?|times?|openings?)\b/i;
+const appointmentChoice = /\b(?:book|reserve|prefer|(?:the|that|this) (?:slot|opening)|(?:that|it) works)\b|\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\b|^(?:the )?(?:first|second|third|earlier|later|last)(?: one)?[.!?]?$/i;
+const declineCallback = /^(?:no[.!?]?|(?:no[, ]+)?(?:never mind|i changed my mind|cancel(?: it| the (?:callback|message))?)[.!?]?)$/i;
 const contactName = /^(?:[\p{L}][\p{L}'’-]*)(?:\s+[\p{L}][\p{L}'’-]*){0,3}[.!?]?$/u;
 const nonName = /\b(?:yes|no|hello|hi|thanks|thank|sure|okay|correct|right|calling|please|number|email|appointment|meeting|tomorrow|today|fine|well|about|first|second|third|and|or)\b/i;
 const callerContact = new WeakMap<RequestContext, string>();
@@ -228,6 +237,22 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     const booking = proposal;
     const callback = message;
     const pendingFeeder = feeder;
+    const wantsCalendar = preferredTool(transcript) === "get_available_times";
+    const wantsCallback = callbackIntent.test(transcript);
+    const meetingHelp = turn === 1 && ctx.template.id === "meeting-watch" &&
+      /\b(?:cannot|can['’]t|couldn['’]t|unable to) join\b[^.!?]*\bmeeting\b/i.test(transcript);
+    const rejectsAction = /\b(?:never|don['’]t|do not|no need|not asking|skip|already checked|changed my mind|cancel|reschedule)\b/i.test(transcript);
+    const declinesCallback = declineCallback.test(transcript.trim());
+    const allowCalendarLookup = !rejectsAction && !solicitation &&
+      (wantsCalendar || (!wantsCallback && (calendarQuestions.some(pattern => pattern.test(transcript)) ||
+        (lastSlots.length > 0 && calendarAlternative.test(transcript)))));
+    const allowCallback = !rejectsAction && !declinesCallback && !allowCalendarLookup && Boolean(wantsCallback || callbackDraft || meetingHelp);
+    const allowBooking = !rejectsAction && !allowCallback && Boolean(selectedSlot || (lastSlots.length > 0 && appointmentChoice.test(transcript)));
+    blockVoiceTurnTools(requestContext, [
+      ...(!allowCalendarLookup ? ["get_available_times"] : []),
+      ...(!allowCallback ? ["take_message"] : []),
+      ...(!allowBooking ? ["book_meeting"] : []),
+    ]);
     proposal = undefined;
     message = undefined;
     feeder = undefined;
@@ -253,16 +278,13 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         setToolReply(requestContext, "I can take a short message for the owner.");
         return;
       }
-      const wantsCalendar = preferredTool(transcript) === "get_available_times";
-      const wantsCallback = callbackIntent.test(transcript);
       if (!ctx.calendar && wantsCalendar) {
         callbackDraft = undefined;
         setToolReply(requestContext, ctx.template.naturalConversation && !ctx.notes ? "The calendar is unavailable right now."
           : "The calendar is unavailable right now. Would you like to leave a message?");
         return;
       }
-      if (ctx.template.naturalConversation && canUse("take_message") && !ctx.notes && wantsCallback &&
-          !/\b(?:no|never|don['’]t|do not)\b/i.test(transcript) && !wantsCalendar) {
+      if (ctx.template.naturalConversation && canUse("take_message") && !ctx.notes && wantsCallback && allowCallback) {
         setToolReply(requestContext, "I can’t send a callback message right now.");
         return;
       }
@@ -318,10 +340,10 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       attendeeName = ctx.screening?.state().callerName ?? attendeeName;
       const alternateCallback = /\b(?:number|line|phone) (?:i(?:['’]m| am) calling from (?:is|belongs to)|is|belongs to) (?:shared|reception|the office)\b/i.test(transcript) ||
         /\b(?:use (?:a different|another|my own|my direct) (?:phone |callback )?(?:number|line)|(?:call|ring) me (?:at|on) (?:a different|another) (?:number|line))\b/i.test(transcript);
-      if (canUse("take_message") && alternateCallback) {
+      if (!rejectsAction && canUse("take_message") && alternateCallback) {
         useIncomingCallback = false;
         knownCallbackNumber = callbackNumber;
-        if (!callbackNumber && !wantsCalendar && (callbackDraft || callback || wantsCallback)) {
+        if (!callbackNumber && !allowCalendarLookup && (callbackDraft || callback || wantsCallback)) {
           callbackDraft = { reason: callbackDraft?.reason ?? callback?.input.reason,
             priority: callbackDraft?.priority ?? callback?.input.priority ?? "normal", awaiting: "number" };
           setToolReply(requestContext, attendeeName || callback?.input.name ? "What number should the owner call you back on?" :
@@ -345,23 +367,21 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         attendeeEmail && "The caller already provided an email address. Ask for it again only if they correct it or the booking tool needs verification.",
       ].filter(Boolean);
       if (facts.length) callerContact.set(requestContext, facts.join(" "));
-      if (turn === 1 && ctx.template.id === "meeting-watch" && canUse("take_message") && !wantsCalendar &&
-          /\b(?:cannot|can['’]t|couldn['’]t|unable to) join\b[^.!?]*\bmeeting\b/i.test(transcript)) {
+      if (meetingHelp && canUse("take_message") && allowCallback) {
+        callbackDraft = { priority: "normal", awaiting: !attendeeName ? "name" : !confirmedCallback ? "number" : "reason" };
         setToolReply(requestContext, confirmedCallback ? "I can take a message about the meeting. What is the meeting name?"
           : "I can take a message about the meeting. What is the meeting name and your callback number?");
         return;
       }
-      const declineCallback = /^(?:no[.!?]?|(?:no[, ]+)?(?:never mind|i changed my mind|cancel(?: it| the (?:callback|message))?)[.!?]?)$/i.test(transcript.trim());
-      if ((callbackDraft || callback) && declineCallback) {
+      if ((callbackDraft || callback) && declinesCallback) {
         callbackDraft = undefined;
         if (ctx.template.naturalConversation) {
           setToolReply(requestContext, "Okay. I haven’t sent a message.");
           return;
         }
       }
-      if (canUse("take_message") && !wantsCalendar && !declineCallback &&
-          (wantsCallback || callbackDraft || (ctx.template.naturalConversation && callback && (name || callbackNumber))) &&
-          !/\b(?:never|don['’]t|do not|changed my mind)\b/i.test(transcript)) {
+      if (canUse("take_message") && !rejectsAction && !allowCalendarLookup && !declinesCallback &&
+          (allowCallback || (ctx.template.naturalConversation && callback && (name || callbackNumber)))) {
         const reason = transcript.match(/\b(?:about|regarding|to discuss) ([^.!?,]{3,500})/i)?.[1]?.trim()
           ?? callbackDraft?.reason ?? callback?.input.reason
           ?? (callbackDraft?.awaiting === "reason" && !name && !callbackNumber && !wantsCallback &&
@@ -383,6 +403,10 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         const day = transcript.match(/\b(?:today|tomorrow|next week|next month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i)?.[0];
         const partOfDay = /\bmorning\b/i.test(transcript) ? "morning" : /\bafternoon\b/i.test(transcript) ? "afternoon" : undefined;
         await lookupOpenings({ day, partOfDay }, requestContext, signal);
+        return;
+      }
+      if (allowCalendarLookup) {
+        callbackDraft = undefined;
         return;
       }
       if (selectedSlot && /^(?:no[.!]?|(?:no[, ]+)?(?:never mind|i changed my mind|cancel(?: it| the appointment)?)[.!]?)$/i.test(transcript.trim())) {
@@ -525,6 +549,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         partOfDay: z.enum(["morning", "afternoon", "any"]).optional(),
       }),
       execute: async ({ day, partOfDay }, context) => {
+        if (blockedVoiceTurnTools(context?.requestContext)?.includes("get_available_times")) return fail("calendar_intent_required");
+        if (context?.abortSignal?.aborted) return fail("calendar_lookup_cancelled");
         return lookupOpenings({ day, partOfDay }, context?.requestContext, context?.abortSignal);
       },
     }),
@@ -534,6 +560,13 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       description: "Prepare an offered meeting after the caller chooses a slot. The service reads it back and books it after a separate yes. Supply the exact slotId and startAt from the calendar.",
       inputSchema: bookingSchema,
       execute: async (input, context) => {
+        const blocked = blockedVoiceTurnTools(context?.requestContext);
+        if (blocked?.includes("book_meeting")) return fail("appointment_intent_required");
+        if (blocked && (!attendeeEmail || input.email !== attendeeEmail)) return fail("need_invite_email");
+        if (blocked && (!attendeeName || input.name !== attendeeName)) return fail("need_attendee_name");
+        if (blocked && selectedSlot && (input.slotId !== selectedSlot.slotId || input.startAt !== selectedSlot.startAt)) {
+          return fail("time_not_selected");
+        }
         if (input.name) ctx.screening?.recordName(input.name);
         if (ctx.screening?.state().blacklisted) {
           setToolReply(context?.requestContext, ctx.screening.deflectionSpeech());
@@ -553,6 +586,11 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       description: "Prepare a callback message with the caller's reason. Reuse a name and callback number already supplied during the call. The service reads them back and sends the note after a separate caller confirmation.",
       inputSchema: messageSchema,
       execute: async (input, context) => {
+        const blocked = blockedVoiceTurnTools(context?.requestContext);
+        if (blocked?.includes("take_message")) return fail("callback_intent_required");
+        if (blocked && !attendeeName) return fail("need_callback_name");
+        if (blocked && !knownCallbackNumber && !(useIncomingCallback && ctx.callerE164)) return fail("need_callback_number");
+        if (blocked && callbackDraft?.awaiting === "reason") return fail("need_callback_reason");
         return queueMessage(input, context?.requestContext, context?.abortSignal);
       },
     }),

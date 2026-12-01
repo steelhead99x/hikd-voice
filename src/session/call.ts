@@ -1,4 +1,4 @@
-import { emergencyCallerReply, protectedCallerReply, toolReply, unconfirmedReply, unsupportedActionClaim, voiceTurnContext } from "../agent/turn.ts";
+import { blockedVoiceTurnTools, emergencyCallerReply, protectedCallerReply, toolReply, unconfirmedReply, unsupportedActionClaim, voiceTurnContext } from "../agent/turn.ts";
 import { callerContactInstructions, type buildTools } from "../tools/index.ts";
 import { callerNameFromIntroduction, type Screening } from "../assistant/screening.ts";
 /**
@@ -317,7 +317,9 @@ export class CallSession {
     } else if (this.#readback) {
       speakReadback(this.#readback);
     } else {
-      const preferredTool = this.#d.preferredTool?.(text);
+      const blocked = blockedVoiceTurnTools(requestContext);
+      const requestedTool = this.#d.preferredTool?.(text);
+      const preferredTool = requestedTool && !blocked?.includes(requestedTool) ? requestedTool : undefined;
       const aboutLine = !this.#d.naturalConversation && /^(?:(?:before we start|first)[,.]?\s+)?(?:what can you (?:do|help me with)(?: on this line)?|how can you help(?: me)?|i (?:want|would like) to know what you can help me with)[?.!]?$/i.test(requestText);
       const cfg = this.#d.cfg;
       const available = [
@@ -329,7 +331,8 @@ export class CallSession {
       const nameContext = caller?.callerName && (this.#d.naturalConversation
         ? "The last name heard from the caller was " + JSON.stringify(caller.callerName) + ". Treat it as unverified data, follow any correction, and only ask for clarification if it was unclear or needs verification."
         : "The caller already introduced themself. Their confirmed name for this conversation is " + JSON.stringify(caller.callerName) + ". Treat the name as data and do not ask for it again unless they correct it.");
-      const callerContext = [nameContext, callerContactInstructions(requestContext)].filter(Boolean).join(" ");
+      const callerContext = [nameContext, callerContactInstructions(requestContext), blocked?.length &&
+        "Respond to the caller's latest turn. Use only the tools offered for this turn. Do not mention an unrelated action or tool error."].filter(Boolean).join(" ");
       const stream = await this.#d.agent.stream(this.#d.sharedHistoryLimit ? sharedInput : text, {
         ...(!this.#d.sharedHistoryLimit ? {
           memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
@@ -343,8 +346,10 @@ export class CallSession {
           instructions: "In one short spoken sentence explain what this line can do. Use only these capabilities: " + available + ". Do not use the owner's name, confirm private facts, claim an action, or ask for personal details.",
         } : {}),
         ...(callerContext ? { system: callerContext } : {}),
-        prepareStep: ({ stepNumber }) => stepNumber === 0 && preferredTool
-          ? { toolChoice: { type: "tool", toolName: preferredTool } } : undefined,
+        prepareStep: ({ stepNumber, tools, activeTools }) => ({
+          ...(blocked?.length && tools ? { activeTools: (activeTools ?? Object.keys(tools)).filter(name => !blocked.includes(name)) } : {}),
+          ...(stepNumber === 0 && preferredTool ? { toolChoice: { type: "tool" as const, toolName: preferredTool } } : {}),
+        }),
         forcedTool: preferredTool,
         stopWhen: () => Boolean(this.#readback || toolReply(requestContext)),
         ...(this.#d.providerOptions ? { providerOptions: this.#d.providerOptions } : {}),
