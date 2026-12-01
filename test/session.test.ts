@@ -103,6 +103,42 @@ test("audio core: mu-law round trip, resampling lengths, VAD", async () => {
   vad.free();
 });
 
+test("a 320 ms pause between phrases does not split one caller utterance", async (t) => {
+  const cfg = loadConfig(baseEnv({ TTS_FORMAT: "pcm" }));
+  const core = await loadAudioCore();
+  const codec = new TelephonyCodec(core, "PCMU", 8000);
+  const received: number[] = [];
+  const voice = new OpenAICompatibleVoice({
+    listening: cfg.stt, speech: cfg.tts,
+    fetch: async (url, init) => {
+      if (!String(url).endsWith("/transcriptions")) return new Response(new Uint8Array(960));
+      received.push(((init?.body as FormData).get("file") as Blob).size);
+      return Response.json({ text: "" });
+    },
+  });
+  const session = new CallSession({
+    cfg, core, codec, voice, agent: {} as Agent,
+    memory: { thread: "call", resource: "call", options: {} },
+    speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
+    send: () => {}, hangup: () => {}, log: () => {},
+  });
+  t.after(() => session.end());
+  session.start();
+  await t.waitFor(() => assert.ok(session.outputIdle));
+  const speech = new Int16Array(160).map((_, i) => Math.round(8000 * Math.sin(i / 3)));
+  const silence = new Int16Array(160);
+  const feed = (pcm: Int16Array, frames: number) => {
+    for (let i = 0; i < frames; i++) session.onPcm16(pcm);
+  };
+  feed(speech, 20);
+  feed(silence, 16);
+  assert.equal(received.length, 0);
+  feed(speech, 20);
+  feed(silence, 30);
+  await t.waitFor(() => assert.equal(received.length, 1));
+  assert.ok(received[0]! > cfg.stt.sampleRate! * 2, "STT receives both phrases and the intervening pause");
+});
+
 test("MoQ publishing fails closed without an E2EE provider", () => {
   assert.throws(() => e2eeProvider(true), E2eeUnavailableError);
   assert.equal(e2eeProvider(false), undefined);

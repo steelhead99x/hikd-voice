@@ -6,7 +6,7 @@
 import type { AssistantFramework } from "../assistant/frameworks.ts";
 import type { Config } from "../config.ts";
 import { loadRind } from "../crypto/rind.ts";
-import { jsonLogger, type Logger } from "../security/redact.ts";
+import { jsonLogger, shortCallId, type Logger } from "../security/redact.ts";
 import { createHostedMoqTransport, relayJwtFromEnv, type MoqRelayConnectOptions } from "../transport/moq-relay.ts";
 import { callTrackCiphers, parseRootSecret } from "../transport/rind-e2ee.ts";
 import {
@@ -91,6 +91,7 @@ export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: 
           call: { transport: "moq", callId: offer.callId, from: offer.from, to: offer.to },
           role: "assistant",
           ciphers: callTrackCiphers(rind, root, offer.callId),
+          onMediaStats: (stats) => log("info", "moq media", { call: shortCallId(offer.callId), framework, ...stats }),
         });
         closeTransport = transport.close;
         if (stopping) {

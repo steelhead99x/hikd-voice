@@ -1,5 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import type { WebSocket } from "ws";
+import { loadAudioCore } from "../src/audio/core.ts";
+import { attachTelnyxMoqBridge } from "../src/edge/media.ts";
+import { TelephonyCodec } from "../src/telnyx/codec.ts";
+import type { MediaFrame } from "../src/transport/types.ts";
+import { FrameOrder } from "../src/transport/frame-order.ts";
 import { RateLimiter } from "../src/security/rate-limit.ts";
 import { admitCall } from "../src/transport/admit.ts";
 import {
@@ -128,5 +135,58 @@ test("media and offer subscriptions retain recent groups instead of latest-only"
   assert.ok(media.maxAge > 0, "maxAge 0 would drop every audio group but the last");
   assert.ok(offer.maxAge >= media.maxAge);
   assert.equal(media.priority, 0);
+});
+
+test("media ordering restores delayed chunks and continues past a missing chunk", async (t) => {
+  const output: number[] = [];
+  const order = new FrameOrder<number>(0, 40, (frame) => output.push(frame));
+  t.after(() => order.close());
+  order.push(1, 1);
+  order.push(0, 0);
+  order.push(3, 3);
+  assert.deepEqual(output, [0, 1]);
+  await t.waitFor(() => assert.deepEqual(output, [0, 1, 3]), { interval: 5 });
+  order.push(2, 2);
+  order.push(4, 4);
+  assert.deepEqual(output, [0, 1, 3, 4]);
+  assert.deepEqual(order.stats, { received: 5, reordered: 1, missing: 1, late: 1 });
+});
+
+test("Telnyx bridge orders inbound chunks and paces a burst of outgoing frames", async (t) => {
+  const codec = new TelephonyCodec(await loadAudioCore(), "PCMU", 8000);
+  const incoming: number[] = [];
+  const outgoing: { pcm: number; at: number }[] = [];
+  let onReply!: (frame: MediaFrame) => void;
+  const ws = Object.assign(new EventEmitter(), {
+    readyState: 1, OPEN: 1, close() {},
+    send(raw: string, done?: () => void) {
+      outgoing.push({ pcm: codec.decode(JSON.parse(raw).media.payload)[0]!, at: performance.now() });
+      done?.();
+    },
+  });
+  const bridge = attachTelnyxMoqBridge({
+    ws: ws as unknown as WebSocket, codec,
+    moq: {
+      meta: { callId: "test", transport: "moq" },
+      async sendAudio(frame) { incoming.push(frame.pcm16[0]!); },
+      async sendHangup() {},
+      onAudio(cb) { onReply = cb; },
+      onEnded() {},
+    },
+  });
+  t.after(bridge.close);
+  const samples = (value: number) => new Int16Array(160).fill(value);
+  for (const chunk of [2, 1, 3]) {
+    const payload = codec.encode(samples(chunk * 1000));
+    ws.emit("message", JSON.stringify({ event: "media", media: { chunk, track: "inbound", payload } }), false);
+  }
+  assert.deepEqual(incoming.map((value) => Math.round(value / 1000)), [1, 2, 3]);
+  for (const value of [1, 2, 3]) {
+    onReply({ sampleRate: 8000, pcm16: samples(value * 1000), timestampMs: 0 });
+  }
+  assert.equal(outgoing.length, 0);
+  await t.waitFor(() => assert.equal(outgoing.length, 3), { interval: 5 });
+  assert.deepEqual(outgoing.map(({ pcm }) => Math.round(pcm / 1000)), [1, 2, 3]);
+  assert.ok(outgoing[2]!.at - outgoing[0]!.at >= 30);
 });
 

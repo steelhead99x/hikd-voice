@@ -305,7 +305,7 @@ export function loadConfig(env: Env = process.env): Config {
       vadMarginDb: num(env, "VAD_MARGIN_DB", 9),
       vadMinDbfs: num(env, "VAD_MIN_DBFS", -45),
       startSpeechMs: num(env, "TURN_START_SPEECH_MS", 120),
-      endSilenceMs: num(env, "TURN_END_SILENCE_MS", 260),
+      endSilenceMs: num(env, "TURN_END_SILENCE_MS", 420),
       bargeInMs: num(env, "BARGE_IN_MS", 250),
       maxUtteranceMs: num(env, "MAX_UTTERANCE_MS", 30_000),
     },
