@@ -230,6 +230,32 @@ test("natural callback reuses contact details from earlier turns and sends one c
   ]);
 });
 
+test("callback spelling clarification carries forward the confirmed digits and reason", async () => {
+  const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
+  const posts: unknown[] = [];
+  let readback: string | undefined;
+  const workflow = buildTools(ctx([], {
+    template, screening: createScreening([]),
+    notes: { url: "https://notes.test/callback", fetch: async (_url, init) => {
+      posts.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    } },
+    readMessageProposal: (_turn, text, played) => { readback = text; played(); },
+  }), new Set(["take_message"]));
+  assert.equal(await confirm(workflow, "My name is Zoe Patel.", 1), undefined);
+  assert.equal(await confirm(workflow, "My callback number is three o three five five five o one eight five.", 2), undefined);
+  assert.equal(await confirm(workflow, "Please call me back about tomorrow’s project.", 3), undefined);
+  assert.match(readback ?? "", /Zoe Patel at 3 0 3, 5 5 5, 0 1 8 5/);
+  assert.match(await confirm(workflow, "No, my first name is spelled C as in Zebra. O E Y.", 4) ?? "", /spell your first name/);
+  assert.deepEqual(posts, []);
+  assert.equal(await confirm(workflow, "Z as in Zebra, O as in Oscar, E as in Echo, Y as in Yankee.", 5), undefined);
+  assert.match(readback ?? "", /Zoey Patel at 3 0 3, 5 5 5, 0 1 8 5/);
+  assert.deepEqual(posts, []);
+  assert.match(await confirm(workflow, "Yes.", 6) ?? "", /saved your message/);
+  assert.equal(posts.length, 1);
+  assert.partialDeepStrictEqual(posts[0], { name: "Zoey Patel", callbackNumber: "+13035550185", reason: "tomorrow’s project" });
+});
+
 test("natural callback requires explicit permission to use the incoming number", async () => {
   const template = { ...loadTemplates().get("job-assistant")!, naturalConversation: true };
   const captured: string[] = [];

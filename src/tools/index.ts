@@ -8,7 +8,7 @@ import type { RequestContext } from "@mastra/core/request-context";
 import { blockedVoiceTurnTools, blockVoiceTurnTools, callerRequestedHangup, consumeBookingConfirmation, setToolReply, turnNumber } from "../agent/turn.ts";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import { callerNameFromIntroduction, type Screening } from "../assistant/screening.ts";
+import { callerNameFromIntroduction, parseCallerNameSpelling, type Screening, type SpelledNamePart } from "../assistant/screening.ts";
 import { CalendarRequestError, describeSlot, type CalendarClient, type Slot } from "../calendar/client.ts";
 import { areaCodeInfo, normalizeNanp } from "../lookup/area-code.ts";
 import { requestFeeder, type FeederAction } from "../lookup/feeder.ts";
@@ -70,7 +70,7 @@ function numberFromCaller(transcript: string, expectingNumber: boolean): string 
   const numeric = (labeled || expectingNumber || isNumberOnly) &&
     normalizeCallbackNumber(/^\s*(\+[1-9][\d (),.-]*\d)/.exec(input)?.[1] ?? input.match(spokenCallbackNumber)?.[0]);
   if (numeric) return numeric;
-  const digitWords: Record<string, string> = { zero: "0", oh: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9" };
+  const digitWords: Record<string, string> = { zero: "0", oh: "0", o: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9" };
   const words = input.toLowerCase().trim().split(/[\s,.\-]+/).filter(Boolean);
   const digits = words.map((word) => digitWords[word] ?? (/^\d+$/.test(word) ? word : undefined));
   return digits.every((digit) => digit !== undefined) ? normalizeCallbackNumber(digits.join("")) : undefined;
@@ -149,6 +149,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   let bookings = 0;
   let notes = 0;
   let attendeeName: string | undefined;
+  let expectedNameSpelling: SpelledNamePart | undefined;
   let attendeeEmail: string | undefined;
   let emailLocalPart: string | undefined;
   let awaitingEmail = false;
@@ -247,7 +248,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       (wantsCalendar || (!wantsCallback && (calendarQuestions.some(pattern => pattern.test(transcript)) ||
         (lastSlots.length > 0 && calendarAlternative.test(transcript)))));
     const allowCallback = !rejectsAction && !declinesCallback && !allowCalendarLookup && Boolean(wantsCallback || callbackDraft || meetingHelp);
-    const allowBooking = !rejectsAction && !allowCallback && Boolean(selectedSlot || (lastSlots.length > 0 && appointmentChoice.test(transcript)));
+    const allowBooking = !rejectsAction && !allowCallback && lastSlots.length > 0 && appointmentChoice.test(transcript);
     blockVoiceTurnTools(requestContext, [
       ...(!allowCalendarLookup ? ["get_available_times"] : []),
       ...(!allowCallback ? ["take_message"] : []),
@@ -332,8 +333,12 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       const bookingName = statedName && !nonName.test(statedName) ? statedName : undefined;
       const bareName = (callbackDraft?.awaiting === "name" || (selectedSlot && !attendeeName)) &&
         contactName.test(nameText.trim()) && !nonName.test(nameText) ? nameText.trim().replace(/[.!?]$/, "") : undefined;
-      const name = bookingName ?? bareName ?? person.exec(introduced ?? transcript)?.[1];
+      const previousName = ctx.screening?.state().callerName ?? attendeeName;
+      const spelling = parseCallerNameSpelling(transcript, previousName, expectedNameSpelling);
+      const wrongName = previousName && /^(?:no[,!.]?\s+)?(?:you (?:got|heard) my (?:(first|last) )?name wrong|that(?:['’]s| is) not my (?:(first|last) )?name)[.!?]?$/i.exec(transcript.trim());
+      const name = spelling?.name ?? (spelling || wrongName ? undefined : bookingName ?? bareName ?? person.exec(introduced ?? transcript)?.[1]);
       if (name) {
+        expectedNameSpelling = undefined;
         attendeeName = name;
         ctx.screening?.recordName(name);
       }
@@ -367,6 +372,14 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
         attendeeEmail && "The caller already provided an email address. Ask for it again only if they correct it or the booking tool needs verification.",
       ].filter(Boolean);
       if (facts.length) callerContact.set(requestContext, facts.join(" "));
+      if ((spelling && !spelling.name) || wrongName) {
+        const part = spelling?.part ?? (wrongName && (wrongName[1] ?? wrongName[2])?.toLowerCase());
+        expectedNameSpelling = part === "first" || part === "last" ? part : "full";
+        if (callback) callbackDraft = { reason: callback.input.reason, priority: callback.input.priority ?? "normal", awaiting: "name" };
+        const namePart = expectedNameSpelling === "full" ? "name" : `${expectedNameSpelling} name`;
+        setToolReply(requestContext, `Could you spell your ${namePart}, one letter at a time?`);
+        return;
+      }
       if (meetingHelp && canUse("take_message") && allowCallback) {
         callbackDraft = { priority: "normal", awaiting: !attendeeName ? "name" : !confirmedCallback ? "number" : "reason" };
         setToolReply(requestContext, confirmedCallback ? "I can take a message about the meeting. What is the meeting name?"
@@ -375,6 +388,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       }
       if ((callbackDraft || callback) && declinesCallback) {
         callbackDraft = undefined;
+        expectedNameSpelling = undefined;
         if (ctx.template.naturalConversation) {
           setToolReply(requestContext, "Okay. I haven’t sent a message.");
           return;
