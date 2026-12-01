@@ -3,12 +3,19 @@ import { recruiterPrivacyReply } from "../assistant/recruiter.ts";
 
 const TURN = "hikdVoiceTurn";
 const BOOKING_CONFIRMATION = "hikdBookingConfirmation";
+const APPOINTMENT_CONFIRMATION = "hikdAppointmentConfirmation";
+const HANGUP_REQUEST = "hikdHangupRequest";
 const REPLY = "hikdToolReply";
 
 export function voiceTurnContext(transcript: string, turnNumber: number): RequestContext {
   const context = new RequestContext();
   context.set(TURN, turnNumber);
-  context.set(BOOKING_CONFIRMATION, /^yes[.!]?$/i.test(transcript.trim()));
+  const spoken = transcript.trim();
+  const yes = /^yes[.!]?$/i.test(spoken);
+  context.set(BOOKING_CONFIRMATION, yes);
+  context.set(APPOINTMENT_CONFIRMATION, yes ||
+    /^(?:yes,? please|yes,? that['’]s correct|yes,? (?:please )?book (?:it|that|the appointment)|(?:please )?go ahead and book (?:it|that|the appointment))[.!]?$/i.test(spoken));
+  context.set(HANGUP_REQUEST, /^(?:(?:thank you|thanks)[,.!]\s*)?(?:bye|goodbye|please hang up|hang up|that['’]s all)[.!]?$/i.test(spoken));
   return context;
 }
 
@@ -17,10 +24,15 @@ export function turnNumber(context?: RequestContext): number | undefined {
   return typeof number === "number" ? number : undefined;
 }
 
-export function consumeBookingConfirmation(context?: RequestContext): boolean {
-  if (context?.get(BOOKING_CONFIRMATION) !== true) return false;
+export function consumeBookingConfirmation(context?: RequestContext, appointment = false): boolean {
+  if (context?.get(appointment ? APPOINTMENT_CONFIRMATION : BOOKING_CONFIRMATION) !== true) return false;
   context.set(BOOKING_CONFIRMATION, false);
+  context.set(APPOINTMENT_CONFIRMATION, false);
   return true;
+}
+
+export function callerRequestedHangup(context?: RequestContext): boolean {
+  return context?.get(HANGUP_REQUEST) === true;
 }
 
 export function setToolReply(context: RequestContext | undefined, text: string): void {
