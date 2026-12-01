@@ -19,6 +19,19 @@ A separate active-Qwen run supplied the per-call context expected after successf
 
 In a synthetic spoken replay with GPT-OSS, Mastra completed the callback flow. Native Pipecat saved the exact callback once and also made an unrelated calendar lookup when the caller was giving a number. Both phone assistants continued to use the active Qwen configuration.
 
+## vLLM concurrency follow-up
+
+With the same GPT-OSS weights and four vLLM sequence slots, both load levels passed all 16 complete callback checks and 20 of 30 total checks. Each mode ran the 15 cases twice, in the order 1, 4, 4, 1. All requests completed without API errors.
+
+| Concurrent requests | Median first output | Median completion | Completion p95 | Turns per second |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 635 ms | 1,176 ms | 1,623 ms | 0.82 |
+| 4 | 686 ms | 1,254 ms | 1,632 ms | 2.85 |
+
+The four-slot configuration still attempted callbacks with missing details and repeated a calendar lookup when the name was available but the invite email was missing. These were short synthetic chat turns with an isolated warm server. Four simultaneous long contexts and complete phone calls require separate measurements.
+
+After adding shared intent checks, both frameworks acknowledged separately spoken contact details without a calendar error. Each reused the exact details and submitted one mock callback only after a separate spoken confirmation. With GPT-OSS, the number acknowledgment began 2.03 seconds after the caller finished speaking on Mastra and 2.34 seconds on native Pipecat. The subsequent callback readback began in 0.88 and 0.84 seconds respectively. Each number is one generated 8 kHz audio replay over MoQ on the host running the staged harness. Production remains on Qwen.
+
 ## Reproduce
 
 Use an already-running, local OpenAI-compatible chat backend with streaming and structured tool calls. The script accepts a loopback address. Use an SSH tunnel if the model is on a separate machine. Run from the repo root with Python 3.10 or newer.
