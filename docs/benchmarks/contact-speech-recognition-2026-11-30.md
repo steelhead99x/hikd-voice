@@ -19,6 +19,8 @@ The CUDA Whisper service returned out-of-memory errors on the 12 eSpeak clips. O
 
 Parakeet dropped the first letter of “N G U Y E N” and produced “I as in Alpha.” Qwen captured both correctly and instead returned “R as in Adam.” Qwen's generic prompt also left the contact scores at 8/18 names and 18/18 numbers. On the six clips that pronounce the name before spelling it, the correct name appeared in 4/6 unprompted Qwen transcripts and 6/6 with an oracle name hint. A deliberately wrong hint appeared in 5/6. Use a caller’s explicit spelling and a focused readback when the letters and cues disagree. Applying an unconfirmed name as a hotword can reinforce a recognition error.
 
+The shared name correction parser processed the same transcripts with an earlier synthetic name for context. It recovered the 7 complete Parakeet spellings and 8 complete Qwen spellings. It requested targeted clarification for the remaining 2 Parakeet outputs and 1 Qwen output.
+
 ## Reproduce
 
 Install the repository's Node dependencies and make `espeak-ng` and `ffmpeg` available. Generate the first suite and run it against an existing local OpenAI-compatible recognizer. The URL is the API root, including `/v1`. Set `ASR_BENCH_API_KEY` if the local endpoint requires a bearer token.

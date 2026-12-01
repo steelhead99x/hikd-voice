@@ -119,7 +119,7 @@ export function parseCallerNameSpelling(transcript: string, previousName?: strin
   const text = transcript.trim();
   const earlier = previousName?.trim().split(/\s+/) ?? [];
   const explicit = /(?:^|[.,!?;]\s+)(?:no[,!.]?\s+)?(?:my\s+)?(?:(first|last|full)\s+)?name\s+(?:is\s+)?spelled\s*[:,]?\s+(.+)$/i.exec(text)
-    ?? /(?:^|[.,!?;]\s+)(?:my\s+)?(first|last)\s+name\b[^.!?]{0,40}?let me spell it[.,:]?\s+(.+)$/i.exec(text);
+    ?? /(?:^|[.,!?;]\s+)(?:my\s+)?(first|last)\s+name\b[^.!?]{0,40}?(?:[.!?]\s+)?let me spell it[.,:]?\s+(.+)$/i.exec(text);
   const named = /^(?:no[,!.]?\s+)?([\p{L}'’-]+)\s+is\s+spelled\s+(.+)$/iu.exec(text);
   const namedWord = named?.[1]?.toLowerCase();
   const namedPart = namedWord && (namedWord === earlier[0]?.toLowerCase() ? "first"

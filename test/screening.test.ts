@@ -22,6 +22,7 @@ test("explicitly spelled name corrections retain the part the caller did not cor
   assert.equal(parseCallerNameSpelling("My full name is spelled Z. oh ee why space L E E.")?.name, "Zoey Lee");
   assert.equal(parseCallerNameSpelling("No, it is Zoe Patel. My first name is spelled Z-O-E-Y.", "Zoe Patel")?.name, "Zoey Patel");
   assert.equal(parseCallerNameSpelling("Last name had a let me spell it. H. A. D. D. A. D.", "Noor Hada")?.name, "Noor Haddad");
+  assert.equal(parseCallerNameSpelling("Last name Haddad. Let me spell it: H-A-D-D-A-D.", "Noor Hadad")?.name, "Noor Haddad");
   assert.equal(parseCallerNameSpelling("It is Jared Brooks, first name spelled J A-R-E-D.", "Jarrod Brooks")?.name, "Jared Brooks");
   assert.equal(parseCallerNameSpelling("Actually it's Ader Okafa. Last name O-K-A-F-O-R.", "Ada Okafa")?.name, "Ada Okafor");
   assert.equal(parseCallerNameSpelling("No, the name is Sean. S as in Sierra, E as in Echo, A as in Alpha, N as in November.", "Shawn Lee")?.name, "Sean Lee");
