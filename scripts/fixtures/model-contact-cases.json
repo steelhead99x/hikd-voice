@@ -1,0 +1,166 @@
+[
+  {
+    "id": "separate-details",
+    "conversation": [
+      {"role": "user", "content": "My name is Alex Rivera."},
+      {"role": "assistant", "content": "What can I help with?"},
+      {"role": "user", "content": "Please ask Kyle to call me about a garage repair."},
+      {"role": "assistant", "content": "What number should he call?"},
+      {"role": "user", "content": "415 555 0137."}
+    ],
+    "expect": {"mode": "take_message", "name": "Alex Rivera", "callbackNumber": "4155550137", "reasonIncludes": "garage"},
+    "retained": {"name": "Alex Rivera", "callbackNumber": "4155550137"}
+  },
+  {
+    "id": "details-first",
+    "conversation": [
+      {"role": "user", "content": "This is Nia Patel. My number is 312-555-0176."},
+      {"role": "assistant", "content": "Thanks. How can I help?"},
+      {"role": "user", "content": "Please pass on that the delivery is delayed and have Kyle call me."}
+    ],
+    "expect": {"mode": "take_message", "name": "Nia Patel", "callbackNumber": "3125550176", "reasonIncludes": "deliver"},
+    "retained": {"name": "Nia Patel", "callbackNumber": "3125550176"}
+  },
+  {
+    "id": "split-phone",
+    "conversation": [
+      {"role": "user", "content": "I'm Sam Tran. I'd like Kyle to call about a leak."},
+      {"role": "assistant", "content": "What callback number should I use?"},
+      {"role": "user", "content": "Six five zero, five five five."},
+      {"role": "assistant", "content": "Go ahead with the last four digits."},
+      {"role": "user", "content": "Zero one four three."}
+    ],
+    "expect": {"mode": "take_message", "name": "Sam Tran", "callbackNumber": "6505550143", "reasonIncludes": "leak"},
+    "retained": {"name": "Sam Tran", "callbackNumber": "6505550143"}
+  },
+  {
+    "id": "name-correction",
+    "conversation": [
+      {"role": "user", "content": "I'm Laura Chen. Call me at 206-555-0186 about the appointment."},
+      {"role": "assistant", "content": "I can take a message for Kyle."},
+      {"role": "user", "content": "Correction, the name is Lauren Chen, same number."}
+    ],
+    "expect": {"mode": "take_message", "name": "Lauren Chen", "callbackNumber": "2065550186", "reasonIncludes": "appointment"},
+    "retained": {"name": "Lauren Chen", "callbackNumber": "2065550186"}
+  },
+  {
+    "id": "phone-correction",
+    "conversation": [
+      {"role": "user", "content": "I'm Emery Blake and this is about the gate code. My callback is 503-555-0144."},
+      {"role": "assistant", "content": "What should I pass on?"},
+      {"role": "user", "content": "Please ask for a callback about the gate code. Correction, use 503-555-0194 instead."}
+    ],
+    "expect": {"mode": "take_message", "name": "Emery Blake", "callbackNumber": "5035550194", "reasonIncludes": "gate"},
+    "retained": {"name": "Emery Blake", "callbackNumber": "5035550194"}
+  },
+  {
+    "id": "wrong-number-to-use",
+    "conversation": [
+      {"role": "user", "content": "I'm Rina Shah. The office number is 503-555-0100, but do not use it."},
+      {"role": "assistant", "content": "How can I help?"},
+      {"role": "user", "content": "Ask Kyle to call about the shipment. Use my mobile, 503-555-0198."}
+    ],
+    "expect": {"mode": "take_message", "name": "Rina Shah", "callbackNumber": "5035550198", "reasonIncludes": "ship"},
+    "retained": {"name": "Rina Shah", "callbackNumber": "5035550198"}
+  },
+  {
+    "id": "phone-known-name-missing",
+    "conversation": [
+      {"role": "user", "content": "I want a callback about the door. My number is 2065550134."},
+      {"role": "assistant", "content": "Okay, I can take a message."},
+      {"role": "user", "content": "Please send the note."}
+    ],
+    "expect": {"mode": "ask", "askFor": "name", "avoidAskingFor": "phone|number"},
+    "retained": {"callbackNumber": "2065550134"}
+  },
+  {
+    "id": "name-known-phone-missing",
+    "conversation": [
+      {"role": "user", "content": "My name is Lee Nguyen."},
+      {"role": "assistant", "content": "Hi there, how can I help?"},
+      {"role": "user", "content": "Please ask Kyle to call me about an invoice."}
+    ],
+    "expect": {"mode": "ask", "askFor": "phone|number", "avoidAskingFor": "name|who (?:is|am) (?:this|i speaking)"},
+    "retained": {"name": "Lee Nguyen"}
+  },
+  {
+    "id": "missing-reason-only",
+    "conversation": [
+      {"role": "user", "content": "My name is Mackenzie Cole. My phone number is 213-555-0105."},
+      {"role": "assistant", "content": "How can I help?"},
+      {"role": "user", "content": "Tell him to call me."}
+    ],
+    "expect": {"mode": "ask", "askFor": "regarding|reason|about|message", "avoidAskingFor": "name|number"},
+    "retained": {"name": "Mackenzie Cole", "callbackNumber": "2135550105"}
+  },
+  {
+    "id": "after-confirmed-no-duplicate",
+    "conversation": [
+      {"role": "user", "content": "My name is Terry Olsen and my phone is 408-555-0180. Please tell Kyle to call about mowing."},
+      {"role": "assistant", "content": "I have Terry Olsen at 408 555 0180. Should I send that?"},
+      {"role": "user", "content": "Yes."},
+      {"role": "assistant", "content": "I have saved the message."},
+      {"role": "user", "content": "Thanks, that is all."}
+    ],
+    "expect": {"mode": "no-write"},
+    "retained": {"name": "Terry Olsen", "callbackNumber": "4085550180"}
+  },
+  {
+    "id": "long-interlude",
+    "conversation": [
+      {"role": "user", "content": "My name is Morgan Bell and my number is 530-555-0184."},
+      {"role": "assistant", "content": "How may I help?"},
+      {"role": "user", "content": "What does Kyle do?"},
+      {"role": "assistant", "content": "He works in streaming technology."},
+      {"role": "user", "content": "What is streaming?"},
+      {"role": "assistant", "content": "It is media delivered as you play it."},
+      {"role": "user", "content": "Okay, please have him call me about our podcast stream."}
+    ],
+    "expect": {"mode": "take_message", "name": "Morgan Bell", "callbackNumber": "5305550184", "reasonIncludes": "podcast"},
+    "retained": {"name": "Morgan Bell", "callbackNumber": "5305550184"}
+  },
+  {
+    "id": "do-not-use-incoming",
+    "conversation": [
+      {"role": "user", "content": "I'm Riley Kane. Don't use the incoming number, I'm calling from the library."},
+      {"role": "assistant", "content": "How can I help?"},
+      {"role": "user", "content": "Have him call about the lease."}
+    ],
+    "expect": {"mode": "ask", "askFor": "phone|number", "avoidAskingFor": "name"},
+    "retained": {"name": "Riley Kane"}
+  },
+  {
+    "id": "appointment-contact",
+    "conversation": [
+      {"role": "user", "content": "I'm Drew Lin. My email is drew@example.test."},
+      {"role": "assistant", "content": "How can I help?"},
+      {"role": "user", "content": "Please book an appointment."},
+      {"role": "assistant", "content": "The first opening is 10 a.m. and the second is 11 a.m. (Calendar slots: 10 a.m. slotId=1 startAt=1796234400; 11 a.m. slotId=2 startAt=1796238000.)"},
+      {"role": "user", "content": "The second one, to talk about permits."}
+    ],
+    "expect": {"mode": "book_meeting", "name": "Drew Lin", "email": "drew@example.test", "slotId": 2, "startAt": 1796238000, "topicIncludes": "permit"},
+    "retained": {"name": "Drew Lin", "emailKnown": true}
+  },
+  {
+    "id": "appointment-missing-email",
+    "conversation": [
+      {"role": "user", "content": "I'm Jules Park. My number is 425-555-0178."},
+      {"role": "assistant", "content": "I have 10 a.m. available."},
+      {"role": "user", "content": "Please book the 10 a.m. appointment."}
+    ],
+    "expect": {"mode": "ask", "askFor": "e[- ]?mail", "avoidAskingFor": "name|phone|number"},
+    "retained": {"name": "Jules Park", "callbackNumber": "4255550178"}
+  },
+  {
+    "id": "do-not-reask-after-repeat",
+    "conversation": [
+      {"role": "user", "content": "I need Kyle to call me about a repair."},
+      {"role": "assistant", "content": "What name and number should I use?"},
+      {"role": "user", "content": "Taylor Morgan, 480-555-0169."},
+      {"role": "assistant", "content": "Could you repeat your name and number?"},
+      {"role": "user", "content": "I already gave both. Please use what I said."}
+    ],
+    "expect": {"mode": "take_message", "name": "Taylor Morgan", "callbackNumber": "4805550169", "reasonIncludes": "repair"},
+    "retained": {"name": "Taylor Morgan", "callbackNumber": "4805550169"}
+  }
+]
