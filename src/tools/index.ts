@@ -149,6 +149,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
   let bookings = 0;
   let notes = 0;
   let attendeeName: string | undefined;
+  let spelledName: { name: string; speech: string } | undefined;
   let expectedNameSpelling: SpelledNamePart | undefined;
   let attendeeEmail: string | undefined;
   let emailLocalPart: string | undefined;
@@ -192,9 +193,10 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     const say = offered?.spoken?.trim() || describeSlot(input, callerTz, ctx.template.businessTimeZone);
     const pending = { input, turn, played: false, operationId: crypto.randomUUID() };
     proposal = pending;
+    const spelling = spelledName?.name === input.name ? ` ${spelledName.speech}` : "";
     ctx.readBookingProposal(
       turn,
-      `For ${input.name}, the meeting is ${say}. Your email is ${input.email.replace("@", " at ").replaceAll(".", " dot ")}. Say yes if these details are correct.`,
+      `For ${input.name}, the meeting is ${say}. Your email is ${input.email.replace("@", " at ").replaceAll(".", " dot ")}.${spelling} Say yes if these details are correct.`,
       () => { pending.played = true; },
     );
     return { ok: true as const, status: "awaiting_confirmation", say };
@@ -339,6 +341,12 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       const name = spelling?.name ?? (spelling || wrongName ? undefined : bookingName ?? bareName ?? person.exec(introduced ?? transcript)?.[1]);
       if (name) {
         expectedNameSpelling = undefined;
+        if (spelling?.name) {
+          const part = spelling.part === "full" ? "name" : `${spelling.part} name`;
+          spelledName = { name, speech: `The ${part} is spelled ${spelling.letters}.` };
+        } else if (spelledName?.name !== name) {
+          spelledName = undefined;
+        }
         attendeeName = name;
         ctx.screening?.recordName(name);
       }
@@ -549,7 +557,8 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
     message = pending;
     const spokenNumber = callback.startsWith("+1") && callback.length === 12 ? callback.slice(2) : callback.slice(1);
     const groups = spokenNumber.length === 10 ? [spokenNumber.slice(0, 3), spokenNumber.slice(3, 6), spokenNumber.slice(6)] : [spokenNumber];
-    ctx.readMessageProposal(turn, `I have ${name} at ${groups.map(group => [...group].join(" ")).join(", ")}. Is that correct?`, () => { pending.played = true; });
+    const spelling = spelledName?.name === name ? ` ${spelledName.speech}` : "";
+    ctx.readMessageProposal(turn, `I have ${name} at ${groups.map(group => [...group].join(" ")).join(", ")}.${spelling} Is that correct?`, () => { pending.played = true; });
     return { ok: true as const, status: "awaiting_confirmation" };
   }
 

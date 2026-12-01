@@ -115,7 +115,7 @@ function readLetterSequence(utterance: string): string | undefined {
 
 /** Interpret explicit spelling or the answer to our request to spell a particular name. */
 export function parseCallerNameSpelling(transcript: string, previousName?: string, expected?: SpelledNamePart):
-  { part: SpelledNamePart; name?: string } | undefined {
+  ({ part: SpelledNamePart; name: string; letters: string } | { part: SpelledNamePart; name?: undefined; letters?: undefined }) | undefined {
   const text = transcript.trim();
   const earlier = previousName?.trim().split(/\s+/) ?? [];
   const explicit = /(?:^|[.,!?;]\s+)(?:no[,!.]?\s+)?(?:my\s+)?(?:(first|last|full)\s+)?name\s+(?:is\s+)?spelled\s*[:,]?\s+(.+)$/i.exec(text)
@@ -135,7 +135,8 @@ export function parseCallerNameSpelling(transcript: string, previousName?: strin
   const name = part === "first" && earlier.length ? [correction, ...earlier.slice(1)].join(" ")
     : part === "last" && earlier.length ? [...earlier.slice(0, Math.max(1, earlier.length - 1)), correction].join(" ")
       : correction;
-  return { part, name };
+  const letters = correction.toUpperCase().split(" ").map(word => [...word].join(" ")).join(", ");
+  return { part, name, letters };
 }
 
 export function createScreening(blacklist: readonly string[]): Screening {

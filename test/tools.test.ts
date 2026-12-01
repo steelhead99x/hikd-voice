@@ -250,6 +250,7 @@ test("callback spelling clarification carries forward the confirmed digits and r
   assert.deepEqual(posts, []);
   assert.equal(await confirm(workflow, "Z as in Zebra, O as in Oscar, E as in Echo, Y as in Yankee.", 5), undefined);
   assert.match(readback ?? "", /Zoey Patel at 3 0 3, 5 5 5, 0 1 8 5/);
+  assert.match(readback ?? "", /first name is spelled Z O E Y/);
   assert.deepEqual(posts, []);
   assert.match(await confirm(workflow, "Yes.", 6) ?? "", /saved your message/);
   assert.equal(posts.length, 1);
