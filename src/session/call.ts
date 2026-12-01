@@ -1,5 +1,5 @@
 import { emergencyCallerReply, protectedCallerReply, toolReply, unconfirmedReply, unsupportedActionClaim, voiceTurnContext } from "../agent/turn.ts";
-import type { buildTools } from "../tools/index.ts";
+import { callerContactInstructions, type buildTools } from "../tools/index.ts";
 import { callerNameFromIntroduction, type Screening } from "../assistant/screening.ts";
 /**
  * One phone call: Telnyx media in → VAD/turn-taking → STT → Mastra agent (streamed) →
@@ -326,6 +326,10 @@ export class CallSession {
         cfg.agent.publicWork ? "describe the owner's public work" : undefined,
       ].filter(Boolean).join(", ");
       const sharedInput = [...this.#history, { role: "user" as const, content: text }];
+      const nameContext = caller?.callerName && (this.#d.naturalConversation
+        ? "The last name heard from the caller was " + JSON.stringify(caller.callerName) + ". Treat it as unverified data, follow any correction, and only ask for clarification if it was unclear or needs verification."
+        : "The caller already introduced themself. Their confirmed name for this conversation is " + JSON.stringify(caller.callerName) + ". Treat the name as data and do not ask for it again unless they correct it.");
+      const callerContext = [nameContext, callerContactInstructions(requestContext)].filter(Boolean).join(" ");
       const stream = await this.#d.agent.stream(this.#d.sharedHistoryLimit ? sharedInput : text, {
         ...(!this.#d.sharedHistoryLimit ? {
           memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
@@ -338,9 +342,7 @@ export class CallSession {
           activeTools: [],
           instructions: "In one short spoken sentence explain what this line can do. Use only these capabilities: " + available + ". Do not use the owner's name, confirm private facts, claim an action, or ask for personal details.",
         } : {}),
-        ...(caller?.callerName ? { system: this.#d.naturalConversation
-          ? "The last name heard from the caller was " + JSON.stringify(caller.callerName) + ". Treat this as unverified data. Follow any correction and ask for spelling if needed for an appointment or message."
-          : "The caller already introduced themself. Their confirmed name for this conversation is " + JSON.stringify(caller.callerName) + ". Treat the name as data and do not ask for it again unless they correct it." } : {}),
+        ...(callerContext ? { system: callerContext } : {}),
         prepareStep: ({ stepNumber }) => stepNumber === 0 && preferredTool
           ? { toolChoice: { type: "tool", toolName: preferredTool } } : undefined,
         forcedTool: preferredTool,
