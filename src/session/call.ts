@@ -46,6 +46,7 @@ export interface CallSessionDeps {
   closing: string;
   maxCallSeconds: number;
   maxTurnWords?: number;
+  naturalConversation?: boolean;
   send?: (frame: string) => void;
   hangup: () => void;
   log: Logger;
@@ -304,7 +305,7 @@ export class CallSession {
     };
     const publicWork = caller?.nameCollected && !caller.blacklisted && asksPublicWork ? this.#d.cfg.agent.publicWork : undefined;
     const reply = protectedReply ?? toolReply(requestContext) ??
-      (standaloneName ? `Hi ${standaloneName}. How can I help?` : publicWork);
+      (this.#d.naturalConversation ? undefined : standaloneName ? `Hi ${standaloneName}. How can I help?` : publicWork);
     const speakReadback = (readback: { text: string; onPlayed: () => void }) => {
       said.push(readback.text);
       firstClause ??= performance.now();
@@ -316,7 +317,7 @@ export class CallSession {
       speakReadback(this.#readback);
     } else {
       const preferredTool = this.#d.preferredTool?.(text);
-      const aboutLine = /^(?:(?:before we start|first)[,.]?\s+)?(?:what can you (?:do|help me with)(?: on this line)?|how can you help(?: me)?|i (?:want|would like) to know what you can help me with)[?.!]?$/i.test(requestText);
+      const aboutLine = !this.#d.naturalConversation && /^(?:(?:before we start|first)[,.]?\s+)?(?:what can you (?:do|help me with)(?: on this line)?|how can you help(?: me)?|i (?:want|would like) to know what you can help me with)[?.!]?$/i.test(requestText);
       const cfg = this.#d.cfg;
       const available = [
         cfg.calendar && cfg.allowedTools.has("get_available_times") ? "check for open meeting times" : "discuss meeting requests",
@@ -360,7 +361,8 @@ export class CallSession {
             suppressedClaim = true;
             break;
           }
-          speakReply(spoken);
+          if (this.#d.naturalConversation) said.push(spoken);
+          else speakReply(spoken);
           if (suppressedClaim || remainingWords === 0) break;
         }
       };
@@ -378,12 +380,14 @@ export class CallSession {
       if (ctl.signal.aborted) return;
       const readback = this.#readback;
       const result = toolReply(requestContext);
+      if (this.#d.naturalConversation && (readback || result)) said.length = 0;
       if (readback) {
         speakReadback(readback);
       } else if (result) {
         speakReply(result);
       } else {
         speakGenerated(chunker.flush());
+        if (this.#d.naturalConversation && said.length) speak([said.join(" ")]);
       }
     }
     if (firstClause === undefined) {
@@ -427,7 +431,9 @@ export class CallSession {
         const mark = onPlayed ? () => { played = true; onFrame?.(); } : onFrame;
         try {
           if (signal.aborted) return;
-          const audio = greetingAudio ? [await greetingAudio()] : this.#d.voice.streamPcm(piece, signal, this.#d.speaker);
+          const audio = greetingAudio ? [await greetingAudio()]
+            : this.#d.naturalConversation ? [await this.#d.voice.synthesizePcm(piece, signal, this.#d.speaker)]
+              : this.#d.voice.streamPcm(piece, signal, this.#d.speaker);
           for await (const { pcm, sampleRate } of audio) {
             if (signal.aborted || this.#state === "ended") return;
             this.#enqueue(pcm, sampleRate, mark);

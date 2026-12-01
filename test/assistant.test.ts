@@ -32,15 +32,11 @@ test("all production lines use the same KD assistant context", () => {
       agentName: t!.agentName ?? "Sam",
       maxTurnWords: "45",
     });
-    assert.match(prompt, /write "KD" exactly that way/);
-    assert.match(prompt, /That's a question for him directly\. I can pass it along/);
-    assert.match(prompt, /Do not say \"interview/);
-    assert.match(prompt, /Never say "Google,/);
-    assert.match(prompt, /Caller's name first/);
-    assert.match(prompt, /Never transfer a call/);
-    assert.match(prompt, /or "Kyle" until you have their name/);
-    assert.match(prompt, /# Line role/);
+    assert.match(prompt, /full-time answering agent/);
+    assert.match(prompt, /Talk with callers naturally/);
     assert.match(prompt, /get_available_times/);
+    assert.match(prompt, /wait for the caller’s confirmation/i);
+    assert.doesNotMatch(prompt, /Caller's name first|# Line role/);
     assert.ok(t!.tools.includes("book_meeting"));
     assert.ok(t!.tools.includes("get_available_times"));
     assert.equal(t!.id, "kds-assistant");
@@ -75,12 +71,12 @@ test("production calendar URLs match the Telnyx assistant webhooks", () => {
 });
 
 
-test("the live greeting introduces KD's Assistant and asks for the caller's name", () => {
+test("the live greeting introduces KD's Assistant without requiring a name", () => {
   const templates = loadTemplates([BUILTIN_TEMPLATE_DIR, join(BUILTIN_TEMPLATE_DIR, "../overlays/hikd")]);
   for (const line of PRODUCTION_LINE_BINDINGS) {
     const greeting = templates.get(line.templateId)!.greeting ?? "";
-    assert.match(greeting, /May I have your name/);
-    assert.match(greeting, /^This is KD's assistant\./);
+    assert.doesNotMatch(greeting, /your name/);
+    assert.equal(greeting, "Hi, this is KD's assistant. How can I help?");
   }
 });
 

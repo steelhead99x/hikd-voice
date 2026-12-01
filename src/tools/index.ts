@@ -338,7 +338,7 @@ export function buildTools(ctx: CallToolContext, allowed: ReadonlySet<string>) {
       setToolReply(context, ctx.screening?.deflectionSpeech() ?? "I can take a message for the office.");
       return fail("caller_not_eligible");
     }
-    if (caller && !caller.nameCollected) {
+    if (caller && !caller.nameCollected && !ctx.template.naturalConversation) {
       setToolReply(context, "May I have your name before I check the calendar?");
       return fail("caller_name_required");
     }

@@ -133,6 +133,7 @@ export async function startVoiceMoqSession(opts: {
     closing: fill(t.closing, vars),
     maxCallSeconds: Math.min(t.maxCallSeconds, cfg.security.maxCallSeconds),
     maxTurnWords: t.maxTurnWords,
+    naturalConversation: t.naturalConversation,
     hangup: () => {
       void opts.transport.sendHangup("assistant_hangup").catch(() => {}).finally(() => {
         session?.end();

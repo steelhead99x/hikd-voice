@@ -34,6 +34,7 @@ test("delivery uncertainty remains distinct from an unsupported success claim", 
 });
 
 for (const scenario of [
+  { name: "natural reply uses one continuous synthesis", transcript: "What can you help me with?", draft: "I can book appointments. I can also chat or take a message.", expected: /^I can book appointments\. I can also chat or take a message\.$/, calls: 1, natural: true },
   { name: "empty model reply", transcript: "Can you help me?", draft: "", expected: /couldn’t confirm the result/, calls: 1 },
   { name: "unverified success", transcript: "Can you save a message?", draft: "I've saved your message for the owner.", expected: /couldn’t confirm the result/, calls: 1 },
   { name: "serialized tool directive", transcript: "Can you help me?", draft: "[call end_call with arguments reason done]", expected: /couldn’t confirm the result/, calls: 1 },
@@ -72,6 +73,7 @@ for (const scenario of [
       memory: { thread: "call", resource: "call", options: {} },
       speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
       onTurn: () => turnDone = true,
+      naturalConversation: "natural" in scenario,
       maxTurnWords: scenario.name === "limited spoken words" ? 4 : undefined,
       send: () => {}, hangup: () => {}, log: () => {},
     });
@@ -85,6 +87,7 @@ for (const scenario of [
     await t.waitFor(() => assert.ok(turnDone));
     assert.match(spoken.slice(1).join(" "), scenario.expected);
     assert.equal(modelRequests, scenario.calls);
+    if ("natural" in scenario) assert.equal(spoken.length, 2, "one greeting plus one TTS request for the complete reply");
   });
 }
 

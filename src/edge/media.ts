@@ -80,7 +80,7 @@ export function attachTelnyxMoqBridge(opts: {
         playoutDroppedSamples += dropped;
       }
     }
-    if (queued.length && !playback) playback = setTimeout(play, 60).unref();
+    if (queued.length && !playback) playback = setTimeout(play, 140).unref();
   });
   opts.moq.onEnded((reason) => {
     if (closed || opts.ws.readyState !== opts.ws.OPEN) return;

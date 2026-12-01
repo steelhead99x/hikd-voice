@@ -181,12 +181,14 @@ test("Telnyx bridge orders inbound chunks and paces a burst of outgoing frames",
     ws.emit("message", JSON.stringify({ event: "media", media: { chunk, track: "inbound", payload } }), false);
   }
   assert.deepEqual(incoming.map((value) => Math.round(value / 1000)), [1, 2, 3]);
+  const receivedAt = performance.now();
   for (const value of [1, 2, 3]) {
     onReply({ sampleRate: 8000, pcm16: samples(value * 1000), timestampMs: 0 });
   }
   assert.equal(outgoing.length, 0);
   await t.waitFor(() => assert.equal(outgoing.length, 3), { interval: 5 });
   assert.deepEqual(outgoing.map(({ pcm }) => Math.round(pcm / 1000)), [1, 2, 3]);
+  assert.ok(outgoing[0]!.at - receivedAt >= 120);
   assert.ok(outgoing[2]!.at - outgoing[0]!.at >= 30);
 });
 
