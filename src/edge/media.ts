@@ -74,7 +74,7 @@ export function attachTelnyxMoqBridge(opts: {
       return;
     }
     const { pcm16 } = frame;
-    const maxSamples = opts.codec.sampleRate * 0.4;
+    const maxSamples = opts.codec.sampleRate * 0.8;
     for (let offset = 0; offset < pcm16.length; offset += opts.codec.frameSamples) {
       const pcm = pcm16.subarray(offset, offset + opts.codec.frameSamples);
       queued.push(pcm);
