@@ -3,7 +3,7 @@ export { loadConfig, ConfigError, assertSecureUrl, type Config, type EndpointCon
 export { createVoiceService, type VoiceService, type VoiceServiceOptions } from "./service.ts";
 export { CallSession, type CallSessionDeps, type TurnTiming } from "./session/call.ts";
 export { SentenceChunker } from "./session/sentences.ts";
-export { createCallAgent, llmModel, llmProviderOptions } from "./agent/index.ts";
+export { createCallAgent, llmModel, llmOmitsSampling, llmProviderOptions } from "./agent/index.ts";
 export { createMemory, memoryOptions, pruneOldThreads, callerSummary, CALLER_CARD } from "./memory/index.ts";
 export { buildTools, type CallToolContext } from "./tools/index.ts";
 export { loadTemplates, renderInstructions, pickRandom, BUILTIN_TEMPLATE_DIR, ALL_TOOLS, type Template, type ToolName } from "./templates/index.ts";

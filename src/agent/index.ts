@@ -1,7 +1,7 @@
 /**
  * The Mastra agent for one call. A fresh Agent per call keeps tools bound to that caller; the
  * Memory instance is shared. The LLM is any OpenAI-compatible server (local vLLM, llama.cpp,
- * Ollama...) or xAI Grok when LLM_PROVIDER=xai.
+ * Ollama...), xAI Grok when LLM_PROVIDER=xai, or Claude when LLM_PROVIDER=anthropic.
  */
 import { Agent } from "@mastra/core/agent";
 import type { Memory } from "@mastra/memory";
@@ -12,8 +12,16 @@ export function llmModel(cfg: Config) {
   if (cfg.llm.provider === "xai" && cfg.llm.xai) {
     return { id: `xai/${cfg.llm.xai.model}` as const, apiKey: cfg.llm.xai.apiKey };
   }
+  if (cfg.llm.provider === "anthropic" && cfg.llm.anthropic) {
+    return { id: `anthropic/${cfg.llm.anthropic.model}` as const, apiKey: cfg.llm.anthropic.apiKey };
+  }
   if (!cfg.llm.openaiCompatible) throw new Error("LLM is not configured");
   return modelConfig(cfg.llm.openaiCompatible, "local");
+}
+
+/** Claude (API version 2026-10-21) returns 400 when temperature, top_p or top_k is sent, so callers drop them. */
+export function llmOmitsSampling(cfg: Config): boolean {
+  return cfg.llm.provider === "anthropic";
 }
 
 /** Forward an explicitly configured reasoning effort to the model provider. */

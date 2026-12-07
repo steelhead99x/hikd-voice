@@ -2,7 +2,7 @@
 
 A fast, self-hostable **phone voice agent**. Calls come in over Telnyx, a [Mastra](https://mastra.ai)
 agent with memory and tools answers, and speech-to-text, the LLM and text-to-speech run on any
-**OpenAI-compatible** servers, including your own hardware. xAI Grok is an optional LLM.
+**OpenAI-compatible** servers, including your own hardware. xAI Grok or Claude (`LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`) is an optional LLM. STT, TTS and embeddings stay on their OpenAI-compatible endpoints.
 
 TypeScript everywhere; the audio hot path (G.711, L16, resampling, voice activity detection) is a
 small Rust crate compiled to WebAssembly. No Python.
