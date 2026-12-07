@@ -341,7 +341,9 @@ export class CallSession {
         abortSignal: ctl.signal,
         requestContext,
         maxSteps: aboutLine ? 1 : 5,
-        modelSettings: aboutLine ? { maxOutputTokens: 40, temperature: 0 } : { maxOutputTokens: 1536, ...(this.#d.sharedHistoryLimit ? { temperature: 0 } : {}) },
+        modelSettings: this.#d.cfg.llm.provider === "anthropic"
+          ? { maxOutputTokens: aboutLine ? 40 : 1536 }
+          : aboutLine ? { maxOutputTokens: 40, temperature: 0 } : { maxOutputTokens: 1536, ...(this.#d.sharedHistoryLimit ? { temperature: 0 } : {}) },
         ...(aboutLine ? {
           activeTools: [],
           instructions: "In one short spoken sentence explain what this line can do. Use only these capabilities: " + available + ". Do not use the owner's name, confirm private facts, claim an action, or ask for personal details.",

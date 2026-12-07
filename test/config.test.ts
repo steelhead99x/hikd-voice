@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { llmProviderOptions } from "../src/agent/index.ts";
+import { llmModel, llmOmitsSampling, llmProviderOptions } from "../src/agent/index.ts";
 import { loadConfig } from "../src/config.ts";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
@@ -167,4 +167,19 @@ test("feeder configuration validates parsed lists and preserves tool and signatu
   assert.deepEqual([...enabled.allowedTools], ["watch_yard"]);
   assert.deepEqual([...enabled.feeder!.allowedCallers], [feeder.FEEDER_ALLOWED_CALLERS]);
   assert.deepEqual([...enabled.feeder!.targets], [feeder.FEEDER_TARGETS]);
+});
+
+test("LLM_PROVIDER=anthropic selects Claude through the model router and needs a key", () => {
+  assert.throws(() => loadConfig(baseEnv({ LLM_PROVIDER: "anthropic" })), /ANTHROPIC_API_KEY/);
+  const c = loadConfig(baseEnv({ LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "test-key" }));
+  assert.equal(c.llm.provider, "anthropic");
+  assert.deepEqual(c.llm.anthropic, { apiKey: "test-key", model: "claude-haiku-5-5" });
+  assert.equal(c.llm.openaiCompatible, undefined);
+  assert.deepEqual(llmModel(c), { id: "anthropic/claude-haiku-5-5", apiKey: "test-key" });
+  assert.equal(llmOmitsSampling(c), true);
+  assert.equal(llmProviderOptions(c), undefined);
+  const s = loadConfig(baseEnv({ LLM_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "test-key", ANTHROPIC_MODEL: " claude-sonnet-5-5 " }));
+  assert.equal(s.llm.anthropic?.model, "claude-sonnet-5-5");
+  assert.equal(llmOmitsSampling(loadConfig(baseEnv({}))), false);
+  assert.throws(() => loadConfig(baseEnv({ LLM_PROVIDER: "nope" })), /LLM_PROVIDER/);
 });

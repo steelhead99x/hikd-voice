@@ -19,7 +19,7 @@ function secretFromEnv(env: Env, inlineKey: string, fileKey: string): string | u
  * Nothing here has a real default for a secret, a phone number or a hostname.
  */
 
-export type LlmProvider = "openai-compatible" | "xai";
+export type LlmProvider = "openai-compatible" | "xai" | "anthropic";
 export type TelephonyEncoding = "PCMU" | "PCMA" | "L16";
 
 export interface EndpointConfig {
@@ -63,6 +63,8 @@ export interface Config {
     openaiCompatible?: EndpointConfig;
     reasoningEffort?: "none" | "low" | "medium" | "high";
     xai?: { apiKey: string; model: string; reasoningEffort: "low" | "medium" | "high" | "xhigh" };
+    /** Claude through the Mastra model router. No temperature is sent: API version 2026-10-21 rejects it. */
+    anthropic?: { apiKey: string; model: string };
   };
   agent: {
     name: string;
@@ -201,7 +203,9 @@ export function loadConfig(env: Env = process.env): Config {
   if (!["PCMU", "PCMA", "L16"].includes(encoding)) throw new ConfigError("TELNYX_STREAM_CODEC must be PCMU, PCMA or L16");
   const sampleRate = encoding === "L16" ? 16000 : 8000;
   const provider = (env.LLM_PROVIDER ?? "openai-compatible") as LlmProvider;
-  if (provider !== "openai-compatible" && provider !== "xai") throw new ConfigError("LLM_PROVIDER must be openai-compatible or xai");
+  if (provider !== "openai-compatible" && provider !== "xai" && provider !== "anthropic") {
+    throw new ConfigError("LLM_PROVIDER must be openai-compatible, xai or anthropic");
+  }
   const localEffort = env.LLM_REASONING_EFFORT?.trim() || undefined;
   if (localEffort !== undefined && localEffort !== "none" && localEffort !== "low" && localEffort !== "medium" && localEffort !== "high") {
     throw new ConfigError("LLM_REASONING_EFFORT must be none, low, medium or high");
@@ -292,6 +296,10 @@ export function loadConfig(env: Env = process.env): Config {
       xai:
         provider === "xai"
           ? { apiKey: req(env, "XAI_API_KEY"), model: env.XAI_MODEL ?? "grok-4.7", reasoningEffort: effort }
+          : undefined,
+      anthropic:
+        provider === "anthropic"
+          ? { apiKey: req(env, "ANTHROPIC_API_KEY"), model: env.ANTHROPIC_MODEL?.trim() || "claude-haiku-5-5" }
           : undefined,
     },
     agent: {
