@@ -9,6 +9,11 @@ import { join } from "node:path";
 import { CalendarClient } from "../src/calendar/client.ts";
 import { baseEnv } from "./helpers.ts";
 
+test("LOG_LEVEL accepts any case and rejects unknown levels", () => {
+  assert.equal(loadConfig(baseEnv({ LOG_LEVEL: "WARN" })).logLevel, "warn");
+  assert.throws(() => loadConfig(baseEnv({ LOG_LEVEL: "verbose" })), /LOG_LEVEL must be/);
+});
+
 test("config accepts a valid env", () => {
   const c = loadConfig(baseEnv({ ALLOWED_NUMBERS: "+15550001111", NUMBER_TEMPLATES: "+15550001111=job-assistant" }));
   assert.equal(c.templates.numberBindings.get("+15550001111"), "job-assistant");
@@ -167,9 +172,4 @@ test("feeder configuration validates parsed lists and preserves tool and signatu
   assert.deepEqual([...enabled.allowedTools], ["watch_yard"]);
   assert.deepEqual([...enabled.feeder!.allowedCallers], [feeder.FEEDER_ALLOWED_CALLERS]);
   assert.deepEqual([...enabled.feeder!.targets], [feeder.FEEDER_TARGETS]);
-});
-
-test("LOG_LEVEL accepts any case and rejects unknown levels", () => {
-  assert.equal(loadConfig(baseEnv({ LOG_LEVEL: "WARN" })).logLevel, "warn");
-  assert.throws(() => loadConfig(baseEnv({ LOG_LEVEL: "verbose" })), /LOG_LEVEL must be/);
 });
