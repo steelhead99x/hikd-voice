@@ -22,6 +22,7 @@ import { TelnyxNumberLookup } from "./lookup/telnyx-lookup.ts";
 import { createMemory, memoryOptions } from "./memory/index.ts";
 import { verifyTelnyxSignature } from "./security/ed25519.ts";
 import { RateLimiter } from "./security/rate-limit.ts";
+import { MAX_BODY_BYTES, readBody, RecentIds, secretEquals } from "./security/request.ts";
 import { jsonLogger, shortCallId, type Logger } from "./security/redact.ts";
 import { checkStreamToken, mintStreamToken, StreamTokenLedger } from "./security/stream-token.ts";
 import { CallSession, type TurnTiming } from "./session/call.ts";
@@ -34,8 +35,6 @@ import { instructionVars } from "./assistant/core.ts";
 import { createScreening } from "./assistant/screening.ts";
 import { buildTools } from "./tools/index.ts";
 import { OpenAICompatibleVoice } from "./voice/openai-compatible.ts";
-
-const MAX_BODY = 64 * 1024;
 
 interface PendingCall {
   callControlId: string;
@@ -100,7 +99,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   const limiter = new RateLimiter(cfg.security.callsPerMinutePerCaller);
   const ledger = new StreamTokenLedger({ strictSingleUse: cfg.security.strictSingleUse });
   const calls = new Map<string, PendingCall>();
-  const seenEvents = new Map<string, number>();
+  const seenEvents = new RecentIds();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   let corePromise: Promise<AudioCore> | undefined = opts.core ? Promise.resolve(opts.core) : undefined;
   const getCore = () => (corePromise ??= loadAudioCore());
@@ -180,7 +179,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   }
 
   async function handleWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>) {
-    if (Buffer.byteLength(rawBody) > MAX_BODY) return { status: 413, body: "too large" };
+    if (Buffer.byteLength(rawBody) > MAX_BODY_BYTES) return { status: 413, body: "too large" };
     const v = await verifyTelnyxSignature({
       publicKey: cfg.telnyx.publicKey,
       signature: header(headers, "telnyx-signature-ed25519"),
@@ -200,11 +199,7 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     }
     const ev = parseWebhook(json);
     if (!ev) return { status: 200, body: "ignored" };
-    if (ev.id) {
-      if (seenEvents.has(ev.id)) return { status: 200, body: "duplicate" };
-      seenEvents.set(ev.id, Date.now());
-      if (seenEvents.size > 5000) for (const k of [...seenEvents.keys()].slice(0, 2500)) seenEvents.delete(k);
-    }
+    if (ev.id && !seenEvents.add(ev.id)) return { status: 200, body: "duplicate" };
     void onCallEvent(ev).catch((err) => log("error", "event handler failed", { err: String((err as Error)?.message ?? err) }));
     return { status: 200, body: "ok" };
   }
@@ -295,6 +290,8 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
   }
 
   function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // Until ws takes over, nothing else handles a reset, and an unhandled one ends the process.
+    socket.on("error", () => socket.destroy());
     const reject = (code: number, reason: string) => {
       log("warn", "media socket rejected", { reason });
       socket.end(`HTTP/1.1 ${code} ${code === 401 ? "Unauthorized" : "Bad Request"}\r\nconnection: close\r\n\r\n`);
@@ -360,7 +357,11 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
           return;
         case "media":
           if (f.track && f.track !== "inbound") return;
-          call.session?.onMedia(f.payload);
+          try {
+            call.session?.onMedia(f.payload);
+          } catch (err) {
+            log("warn", "media frame error", { call: cid, err: String((err as Error)?.message ?? err) });
+          }
           return;
         case "stop":
           ws.close();
@@ -436,7 +437,10 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       return server;
     },
     async close() {
-      for (const c of calls.values()) removeCall(c);
+      // Closing the media stream does not end a phone call, so callers would be left in silence.
+      const live = [...calls.values()];
+      for (const c of live) removeCall(c);
+      await Promise.allSettled(live.map((c) => telnyx.hangup(c.callControlId)));
       wss.close();
       await recordings?.close();
       await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
@@ -449,17 +453,12 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
     if (req.method === "POST" && path === "/moq/offer") {
       if (!cfg.moqOfferSecret) return send(res, 404, "not found");
       const offered = header(req.headers, "x-moq-offer-secret");
-      if (offered !== cfg.moqOfferSecret) return send(res, 401, "unauthorized");
-      const chunks: Buffer[] = [];
-      let n = 0;
-      for await (const c of req as AsyncIterable<Buffer>) {
-        n += c.length;
-        if (n > MAX_BODY) return send(res, 413, "too large");
-        chunks.push(c);
-      }
+      if (!secretEquals(offered, cfg.moqOfferSecret)) return send(res, 401, "unauthorized");
+      const body = await readBody(req);
+      if (body === undefined) return send(res, 413, "too large");
       let offer: { callId: string; from?: string; to?: string };
       try {
-        offer = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { callId: string; from?: string; to?: string };
+        offer = JSON.parse(body) as { callId: string; from?: string; to?: string };
         if (!offer?.callId) return send(res, 400, "bad json");
       } catch {
         return send(res, 400, "bad json");
@@ -470,14 +469,9 @@ export function createVoiceService(cfg: Config, opts: VoiceServiceOptions = {}):
       return;
     }
     if (req.method === "POST" && path === "/telnyx/webhook") {
-      const chunks: Buffer[] = [];
-      let n = 0;
-      for await (const c of req as AsyncIterable<Buffer>) {
-        n += c.length;
-        if (n > MAX_BODY) return send(res, 413, "too large");
-        chunks.push(c);
-      }
-      const r = await handleWebhook(Buffer.concat(chunks).toString("utf8"), req.headers);
+      const body = await readBody(req);
+      if (body === undefined) return send(res, 413, "too large");
+      const r = await handleWebhook(body, req.headers);
       return send(res, r.status, r.body);
     }
     return send(res, 404, "not found");

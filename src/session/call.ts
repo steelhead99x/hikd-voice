@@ -558,9 +558,9 @@ function concat(parts: Int16Array[]): Int16Array {
   return out;
 }
 
-/** Whisper-style hallucinations on noise. */
+/** Whisper-style hallucinations on noise. A phone number or a non-Latin transcript is speech. */
 export function isNoise(text: string): boolean {
-  const t = text.toLowerCase().replace(/[^a-z ]/g, "").trim();
+  const t = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").trim();
   if (!t) return true;
   return ["thank you", "thanks for watching", "you", "subtitles by", "uh", "um", "hmm"].includes(t);
 }

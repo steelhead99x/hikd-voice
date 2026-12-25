@@ -15,34 +15,31 @@ import type { Config } from "../config.ts";
 import { loadRind } from "../crypto/rind.ts";
 import { decodeHealth, type GpuHealth, type GpuId, BACKUP_GPU, PRIMARY_GPU, pickGpu } from "../gpu/health.ts";
 import {
-  decodeOffer,
   encodeOffer,
+  keepRelayAttached,
   startOfferPublisher,
-  startTrackPublisher,
   subscribeTrack,
-  type CallOffer,
   type TrackPublisher,
 } from "../gpu/control.ts";
 import { verifyTelnyxSignature } from "../security/ed25519.ts";
 import { jsonLogger, shortCallId, type Logger } from "../security/redact.ts";
 import { RateLimiter } from "../security/rate-limit.ts";
+import { readBody, RecentIds, secretEquals } from "../security/request.ts";
 import { checkStreamToken, mintStreamToken, StreamTokenLedger } from "../security/stream-token.ts";
 import { TelnyxClient } from "../telnyx/client.ts";
 import { TelephonyCodec } from "../telnyx/codec.ts";
 import { parseWebhook } from "../telnyx/events.ts";
 import { admitCall, type AdmitPolicy } from "../transport/admit.ts";
 import {
-  connectMoqRelay,
   createHostedMoqTransport,
   healthTrackPath,
   relayJwtFromEnv,
   type MoqRelayConnectOptions,
 } from "../transport/moq-relay.ts";
 import { callTrackCiphers, parseRootSecret } from "../transport/rind-e2ee.ts";
+import type { TransportSession } from "../transport/types.ts";
 import { incomingFromTelnyxEvent } from "../transport/telnyx.ts";
 import { attachTelnyxMoqBridge } from "./media.ts";
-
-const MAX_BODY = 64 * 1024;
 
 export interface EdgeBridge {
   listen(): Promise<Server>;
@@ -64,11 +61,13 @@ interface Pending {
   framework: AssistantFramework;
   gpuId: GpuId;
   templateId?: string;
-  mediaUrl: string;
+  /** A real phone leg, which has to be hung up through Telnyx. */
+  carrier: boolean;
+  ended: boolean;
   expires: ReturnType<typeof setTimeout>;
   close?: () => void;
   offer?: () => void;
-  moq?: Promise<import("../transport/types.ts").TransportSession & { close: () => void }>;
+  moq?: Promise<TransportSession & { close: () => void }>;
 }
 
 /** Publish a queued MoQ offer once. Used when the media socket is attached, and again on Telnyx `start` if it was not yet flushed. */
@@ -87,9 +86,11 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
   const limiter = new RateLimiter(cfg.security.callsPerMinutePerCaller);
   const snapshots = new Map<string, GpuHealth>();
   const ledger = new StreamTokenLedger({ strictSingleUse: cfg.security.strictSingleUse });
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   const pending = new Map<string, Pending>();
-  const closers: Array<() => void> = [];
+  const seenEvents = new RecentIds();
+  const hangups = new Set<Promise<unknown>>();
+  let health: { stop: () => void } | undefined;
   let server: Server | undefined;
   const policy = (): AdmitPolicy => ({
     allowedDestinations: new Set(),
@@ -125,12 +126,58 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
     }
   };
 
-  const drop = (call: Pending) => {
+  /**
+   * Release a call. Closing the media stream leaves the caller connected to silence, so the phone
+   * leg is hung up too unless the carrier already ended it.
+   */
+  const drop = (call: Pending, carrierEnded = false) => {
+    if (call.ended) return;
+    call.ended = true;
     clearTimeout(call.expires);
-    pending.delete(call.callId);
+    if (pending.get(call.callId) === call) pending.delete(call.callId);
+    ledger.endCall(call.callId);
     try { call.close?.(); } catch { /* already */ }
     void call.moq?.then((moq) => moq.close()).catch(() => {});
+    if (!call.carrier || carrierEnded) return;
+    const hangup: Promise<unknown> = telnyx.hangup(call.callId).catch(() => {}).finally(() => hangups.delete(hangup));
+    hangups.add(hangup);
   };
+
+  const openMoq = (call: Pending) => createHostedMoqTransport({
+    ...relayOpts,
+    call: { transport: "moq", callId: call.callId, from: call.from, to: call.to },
+    role: "caller",
+    ciphers: callTrackCiphers(rind!, root!, call.callId),
+    onMediaStats: (stats) => log("info", "moq media", { call: shortCallId(call.callId), ...stats }),
+  });
+
+  /** Reserve a slot at once, so a redelivered webhook or a full edge sees this call immediately. */
+  function reserve(call: Omit<Pending, "ended" | "expires">): Pending {
+    const entry: Pending = {
+      ...call,
+      ended: false,
+      expires: setTimeout(() => drop(entry), (cfg.security.streamTokenTtlSec + cfg.security.maxCallSeconds + 5) * 1000).unref(),
+    };
+    pending.set(call.callId, entry);
+    return entry;
+  }
+
+  /** Connect the call's MoQ session and queue its GPU offer. Returns the media URL for the phone leg. */
+  async function prepare(call: Pending): Promise<string> {
+    const token = await mintStreamToken(cfg.security.streamTokenSecret, call.callId, cfg.security.streamTokenTtlSec);
+    const mediaUrl = new URL(cfg.publicMediaUrl);
+    mediaUrl.searchParams.set("call", call.callId);
+    mediaUrl.searchParams.set("token", token);
+    const { callId, from, to, templateId, framework, gpuId } = call;
+    const pub = await offerPub(gpuId, framework);
+    if (call.ended) throw new Error("call ended during setup");
+    const sealed = encodeOffer(rind!, root!, { callId, from, to, templateId, framework, gpuId });
+    call.offer = () => pub.write(sealed);
+    call.moq = openMoq(call);
+    await call.moq;
+    if (call.ended) throw new Error("call ended during setup");
+    return mediaUrl.toString();
+  }
 
   async function handleWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>) {
     const v = await verifyTelnyxSignature({
@@ -144,9 +191,10 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
     let parsed: unknown = rawBody;
     try { parsed = JSON.parse(rawBody); } catch { return { status: 400, body: "bad json" }; }
     const ev = parseWebhook(parsed);
+    if (ev?.id && !seenEvents.add(ev.id)) return { status: 200, body: "duplicate" };
     if (ev?.eventType === "call.hangup") {
       const c = pending.get(ev.callControlId);
-      if (c) drop(c);
+      if (c) drop(c, true);
       return { status: 200, body: "ok" };
     }
     if (!ev || ev.eventType !== "call.initiated") return { status: 200, body: "ok" };
@@ -158,6 +206,7 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       to: ev.to,
     });
     if (!incoming) return { status: 200, body: "ok" };
+    if (pending.has(ev.callControlId)) return { status: 200, body: "duplicate" };
     const decision = admitCall(policy(), incoming);
     if (!decision.ok) {
       await telnyx.reject(ev.callControlId, decision.reason === "busy" ? "USER_BUSY" : "CALL_REJECTED").catch(() => {});
@@ -179,79 +228,37 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       return { status: 200, body: "e2ee_required" };
     }
 
-    const token = await mintStreamToken(cfg.security.streamTokenSecret, ev.callControlId, cfg.security.streamTokenTtlSec);
-    const mediaUrl = new URL(cfg.publicMediaUrl);
-    mediaUrl.searchParams.set("call", ev.callControlId);
-    mediaUrl.searchParams.set("token", token);
-    const call: Pending = {
+    const call = reserve({
       callId: ev.callControlId,
       from: ev.from,
       to: ev.to,
       framework,
       gpuId: chosen.gpuId,
       templateId: decision.templateId,
-      mediaUrl: mediaUrl.toString(),
-      expires: setTimeout(() => {
-        const c = pending.get(ev.callControlId);
-        if (c) drop(c);
-        void telnyx.hangup(ev.callControlId).catch(() => {});
-      }, (cfg.security.streamTokenTtlSec + cfg.security.maxCallSeconds + 5) * 1000).unref(),
-    };
-    pending.set(ev.callControlId, call);
-
+      carrier: true,
+    });
     try {
-      const offer: CallOffer = {
-        callId: ev.callControlId,
-        from: ev.from,
-        to: ev.to,
-        templateId: decision.templateId,
-        framework,
-        gpuId: chosen.gpuId,
-      };
-      const pub = await offerPub(chosen.gpuId, framework);
-      const sealed = encodeOffer(rind, root, offer);
-      call.offer = () => pub.write(sealed);
-      const moq = createHostedMoqTransport({
-        ...relayOpts,
-        call: { transport: "moq", callId: ev.callControlId, from: ev.from, to: ev.to },
-        role: "caller",
-        ciphers: callTrackCiphers(rind, root, ev.callControlId),
-        onMediaStats: (stats) => log("info", "moq media", { call: shortCallId(ev.callControlId), ...stats }),
-      });
-      call.moq = moq;
-      await moq;
-      await telnyx.answer(ev.callControlId, {
-        streamUrl: mediaUrl.toString(),
-        encoding: cfg.telnyx.encoding,
-        sampleRate: cfg.telnyx.sampleRate,
-      });
+      const streamUrl = await prepare(call);
+      await telnyx.answer(call.callId, { streamUrl, encoding: cfg.telnyx.encoding, sampleRate: cfg.telnyx.sampleRate });
       log("info", "admitted to gpu", { framework, gpu: chosen.gpuId, template: decision.templateId });
       return { status: 200, body: JSON.stringify({ ok: true, framework, gpu: chosen.gpuId }) };
     } catch (err) {
-      drop(call);
+      if (call.ended) return { status: 200, body: "call_ended" };
       log("error", "answer or offer failed", { err: String((err as Error)?.message ?? err) });
-      await telnyx.hangup(ev.callControlId).catch(() => {});
+      drop(call);
       return { status: 200, body: "answer_failed" };
     }
   }
 
   async function onMediaSocket(ws: WebSocket, call: Pending) {
-    if (!rind || !root) {
-      ws.close();
-      return;
-    }
+    ws.on("error", () => ws.terminate());
     const early: Array<{ data: import("ws").RawData; isBinary: boolean }> = [];
     const buffer = (data: import("ws").RawData, isBinary: boolean) => early.push({ data, isBinary });
     ws.on("message", buffer);
     const core = await loadAudioCore();
     const codec = new TelephonyCodec(core, cfg.telnyx.encoding, cfg.telnyx.sampleRate, cfg.telnyx.l16BigEndian);
-    const moq = await (call.moq ?? createHostedMoqTransport({
-      ...relayOpts,
-      call: { transport: "moq", callId: call.callId, from: call.from, to: call.to },
-      role: "caller",
-      ciphers: callTrackCiphers(rind, root, call.callId),
-      onMediaStats: (stats) => log("info", "moq media", { call: shortCallId(call.callId), ...stats }),
-    }));
+    const moq = await (call.moq ??= openMoq(call));
+    if (call.ended || ws.readyState !== ws.OPEN) throw new Error("media socket closed during setup");
     const publishOffer = () => {
       if (flushPendingOffer(call)) log("info", "offer published", { framework: call.framework, gpu: call.gpuId });
     };
@@ -261,23 +268,19 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       moq,
       onMediaStats: (stats) => log("info", "telnyx media", { call: shortCallId(call.callId), ...stats }),
       onStart: publishOffer,
-      onClose: () => {
-        const c = pending.get(call.callId);
-        if (c) drop(c);
-      },
+      onClose: () => drop(call),
     });
+    call.close = bridge.close;
     ws.off("message", buffer);
     for (const frame of early) ws.emit("message", frame.data, frame.isBinary);
     // Publish as soon as the media path can take GPU audio. Do not wait for Telnyx `start`,
     // which can be delayed or missed; `onStart` is only a fallback if this flush already ran.
     publishOffer();
-    call.close = () => {
-      bridge.close();
-      moq.close();
-    };
   }
 
   function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // Until ws takes over, nothing else handles a reset, and an unhandled one ends the process.
+    socket.on("error", () => socket.destroy());
     const reject = (code: number, reason: string) => {
       log("warn", "media socket rejected", { reason });
       socket.end(`HTTP/1.1 ${code} ${code === 401 ? "Unauthorized" : "Bad Request"}\r\nconnection: close\r\n\r\n`);
@@ -300,6 +303,7 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
         });
         if (!sig.ok) return reject(401, `stream ${sig.reason}`);
       }
+      if (call.ended || socket.destroyed) return reject(401, "call ended");
       const adm = ledger.admit(chk.token);
       if (!adm.ok) return reject(401, adm.reason);
       socket.once("close", () => ledger.release(chk.token.nonce));
@@ -307,83 +311,83 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
         void onMediaSocket(ws, call).catch((err) => {
           log("error", "media bridge failed", { err: String((err as Error)?.message ?? err) });
           ws.close();
+          drop(call);
         });
       });
     })().catch(() => reject(400, "upgrade failed"));
   }
 
-  async function listenForHealth() {
+  function listenForHealth() {
     if (!rind || !root) return;
-    const conn = await connectMoqRelay(relayOpts);
-    closers.push(() => conn.close());
-    for (const gpuId of [PRIMARY_GPU, BACKUP_GPU] as const) {
-      for (const framework of ["mastra", "pipecat"] as const) {
-        const sub = await subscribeTrack(conn, healthTrackPath(gpuId, framework), (payload) => {
+    health = keepRelayAttached(relayOpts, (relay) => {
+      const subs = [PRIMARY_GPU, BACKUP_GPU].flatMap((gpuId) => (["mastra", "pipecat"] as const).map((framework) =>
+        subscribeTrack(relay, healthTrackPath(gpuId, framework), (payload) => {
           try {
             snapshots.set(`${gpuId}/${framework}`, decodeHealth(rind, root, gpuId, framework, payload));
           } catch {
             /* ignore tampered or stale */
           }
-        }, "media", 60_000);
-        closers.push(() => sub.stop());
-      }
+        }, "media", 60_000)));
+      return () => { for (const sub of subs) sub.stop(); };
+    }, (reason, retryMs) => log("warn", "health subscription down", { reason, retryMs }));
+  }
+
+  /** A synthetic caller with no phone leg. The route checks SIM_CALL_TOKEN first. */
+  async function handleSimCall(body: { from?: string; to?: string; framework?: AssistantFramework }): Promise<{ status: number; body: string }> {
+    const to = body.to ?? "+16285611999";
+    const from = body.from ?? "+12125550100";
+    const callId = `sim-${crypto.randomUUID()}`;
+    const decision = admitCall(policy(), { transport: "moq", callId, from, to });
+    if (!decision.ok) return { status: 409, body: decision.reason };
+    const framework = body.framework ?? frameworkForNumber(to, frameworks);
+    if (!framework) return { status: 409, body: "unassigned" };
+    const chosen = pickGpu(framework, snapshots, (opts.now ?? Date.now)());
+    if (!chosen.gpuId) return { status: 503, body: "no_warm_gpu" };
+    if (!rind || !root) return { status: 503, body: "e2ee_required" };
+    const call = reserve({ callId, from, to, framework, gpuId: chosen.gpuId, templateId: decision.templateId, carrier: false });
+    try {
+      const mediaUrl = await prepare(call);
+      log("info", "simulated call admitted", { framework, gpu: chosen.gpuId });
+      return { status: 200, body: JSON.stringify({ ok: true, callId, framework, gpu: chosen.gpuId, mediaUrl }) };
+    } catch (err) {
+      drop(call);
+      log("error", "simulated offer failed", { err: String((err as Error)?.message ?? err) });
+      return { status: 502, body: "offer_failed" };
     }
   }
 
-    async function handleSimCall(body: { from?: string; to?: string; framework?: AssistantFramework }): Promise<{ status: number; body: string }> {
-      if (process.env.ALLOW_SIMULATED_CALLS !== "true") return { status: 404, body: "not found" };
-      const expected = process.env.SIM_CALL_TOKEN?.trim();
-      if (!expected || expected.length < 32) return { status: 503, body: "sim_disabled" };
-      const to = body.to ?? "+16285611999";
-      const from = body.from ?? "+12125550100";
-      const incoming = { transport: "moq" as const, callId: `sim-${crypto.randomUUID()}`, from, to };
-      const decision = admitCall(policy(), incoming);
-      if (!decision.ok) return { status: 409, body: decision.reason };
-      const framework = body.framework ?? frameworkForNumber(to, frameworks);
-      if (!framework) return { status: 409, body: "unassigned" };
-      const chosen = pickGpu(framework, snapshots, (opts.now ?? Date.now)());
-      if (!chosen.gpuId) return { status: 503, body: "no_warm_gpu" };
-      if (!rind || !root) return { status: 503, body: "e2ee_required" };
-      const callId = incoming.callId;
-      const token = await mintStreamToken(cfg.security.streamTokenSecret, callId, cfg.security.streamTokenTtlSec);
-      const mediaUrl = new URL(cfg.publicMediaUrl);
-      mediaUrl.searchParams.set("call", callId);
-      mediaUrl.searchParams.set("token", token);
-      const call: Pending = {
-        callId,
-        from,
-        to,
-        framework,
-        gpuId: chosen.gpuId,
-        templateId: decision.templateId,
-        mediaUrl: mediaUrl.toString(),
-        expires: setTimeout(() => {
-          const c = pending.get(callId);
-          if (c) drop(c);
-        }, (cfg.security.streamTokenTtlSec + cfg.security.maxCallSeconds + 5) * 1000).unref(),
-      };
-      pending.set(callId, call);
-      try {
-        const pub = await offerPub(chosen.gpuId, framework);
-        const sealed = encodeOffer(rind, root, { callId, from, to, templateId: decision.templateId, framework, gpuId: chosen.gpuId });
-        call.offer = () => pub.write(sealed);
-        const moq = createHostedMoqTransport({
-          ...relayOpts,
-          call: { transport: "moq", callId, from, to },
-          role: "caller",
-          ciphers: callTrackCiphers(rind, root, callId),
-          onMediaStats: (stats) => log("info", "moq media", { call: shortCallId(callId), ...stats }),
-        });
-        call.moq = moq;
-        await moq;
-        log("info", "simulated call admitted", { framework, gpu: chosen.gpuId });
-        return { status: 200, body: JSON.stringify({ ok: true, callId, framework, gpu: chosen.gpuId, mediaUrl: mediaUrl.toString() }) };
-      } catch (err) {
-        drop(call);
-        log("error", "simulated offer failed", { err: String((err as Error)?.message ?? err) });
-        return { status: 502, body: "offer_failed" };
-      }
+  async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const path = new URL(req.url ?? "/", "http://local").pathname;
+    if (req.method === "GET" && path === "/healthz") return send(res, 200, "ok");
+    if (req.method === "GET" && path === "/readyz") {
+      const mastra = pickGpu("mastra", snapshots, Date.now());
+      const pipecat = pickGpu("pipecat", snapshots, Date.now());
+      return send(res, 200, JSON.stringify({
+        ok: Boolean(mastra.gpuId && pipecat.gpuId),
+        mastra: mastra.gpuId ?? null,
+        pipecat: pipecat.gpuId ?? null,
+      }), JSON_TYPE);
     }
+    if (req.method === "POST" && path === "/sim/call") {
+      if (process.env.ALLOW_SIMULATED_CALLS !== "true") return send(res, 404, "not found");
+      const expected = process.env.SIM_CALL_TOKEN?.trim();
+      const got = header(req.headers, "authorization")?.replace(/^Bearer\s+/i, "") ?? header(req.headers, "x-sim-token");
+      if (!expected || expected.length < 32 || !secretEquals(got, expected)) return send(res, 401, "unauthorized");
+      const raw = await readBody(req);
+      if (raw === undefined) return send(res, 413, "too large");
+      let body: Parameters<typeof handleSimCall>[0] = {};
+      try { if (raw) body = JSON.parse(raw) ?? {}; } catch { /* use the defaults */ }
+      const r = await handleSimCall(body);
+      return send(res, r.status, r.body, r.status === 200 ? JSON_TYPE : undefined);
+    }
+    if (req.method === "POST" && path === "/telnyx/webhook") {
+      const raw = await readBody(req);
+      if (raw === undefined) return send(res, 413, "too large");
+      const r = await handleWebhook(raw, req.headers);
+      return send(res, r.status, r.body);
+    }
+    send(res, 404, "not found");
+  }
 
   return {
     noteHealth(health) {
@@ -394,75 +398,14 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
     },
     handleWebhook,
     async listen(): Promise<Server> {
-      const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-        const path = new URL(req.url ?? "/", "http://local").pathname;
-        if (req.method === "GET" && path === "/healthz") {
-          res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-          res.end("ok");
-          return;
-        }
-        if (req.method === "GET" && path === "/readyz") {
-          const mastra = pickGpu("mastra", snapshots, Date.now());
-          const pipecat = pickGpu("pipecat", snapshots, Date.now());
-          res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-          res.end(JSON.stringify({
-            ok: Boolean(mastra.gpuId && pipecat.gpuId),
-            mastra: mastra.gpuId ?? null,
-            pipecat: pipecat.gpuId ?? null,
-          }));
-          return;
-        }
-        if (req.method === "POST" && path === "/sim/call") {
-          if (process.env.ALLOW_SIMULATED_CALLS !== "true") {
-            res.writeHead(404);
-            res.end("not found");
-            return;
-          }
-          const expected = process.env.SIM_CALL_TOKEN?.trim();
-          const got = header(req.headers, "authorization")?.replace(/^Bearer\s+/i, "") ?? header(req.headers, "x-sim-token") ?? "";
-          if (!expected || expected.length < 32 || got !== expected) {
-            res.writeHead(401);
-            res.end("unauthorized");
-            return;
-          }
-          const chunks: Buffer[] = [];
-          let n = 0;
-          for await (const c of req as AsyncIterable<Buffer>) {
-            n += c.length;
-            if (n > MAX_BODY) {
-              res.writeHead(413);
-              res.end("too large");
-              return;
-            }
-            chunks.push(c);
-          }
-          let body: { from?: string; to?: string; framework?: AssistantFramework } = {};
-          try { if (chunks.length) body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* empty */ }
-          const r = await handleSimCall(body);
-          res.writeHead(r.status, { "content-type": r.status === 200 ? "application/json; charset=utf-8" : "text/plain; charset=utf-8", "cache-control": "no-store" });
-          res.end(r.body);
-          return;
-        }
-        if (req.method === "POST" && path === "/telnyx/webhook") {
-          const chunks: Buffer[] = [];
-          let n = 0;
-          for await (const c of req as AsyncIterable<Buffer>) {
-            n += c.length;
-            if (n > MAX_BODY) {
-              res.writeHead(413);
-              res.end("too large");
-              return;
-            }
-            chunks.push(c);
-          }
-          const r = await handleWebhook(Buffer.concat(chunks).toString("utf8"), req.headers);
-          res.writeHead(r.status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-          res.end(r.body);
-          return;
-        }
-        res.writeHead(404);
-        res.end("not found");
+      const httpServer = createServer((req, res) => {
+        // This listener is public: a malformed or aborted request must never reject unhandled.
+        void route(req, res).catch(() => {
+          if (!res.destroyed && !res.headersSent) send(res, 400, "invalid request");
+        });
       });
+      httpServer.headersTimeout = 10_000;
+      httpServer.requestTimeout = 15_000;
       httpServer.on("upgrade", handleUpgrade);
       server = httpServer;
       await new Promise<void>((resolve, reject) => {
@@ -472,15 +415,14 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
           resolve();
         });
       });
-      void listenForHealth().catch((err) => log("warn", "health subscription failed", { err: String((err as Error)?.message ?? err) }));
+      listenForHealth();
       log("info", "edge listening", { port: cfg.port, note: "do not point production Telnyx or DNS here until cutover is approved" });
       return httpServer;
     },
     async close() {
-      for (const c of pending.values()) drop(c);
-      for (const stop of closers) {
-        try { stop(); } catch { /* already */ }
-      }
+      for (const c of [...pending.values()]) drop(c);
+      await Promise.allSettled(hangups);
+      health?.stop();
       const publishers = [...offerPubs.values()];
       offerPubs.clear();
       await Promise.allSettled(publishers.map(async (publisher) => (await publisher).close()));
@@ -491,6 +433,13 @@ export async function createEdgeBridge(cfg: Config, opts: { log?: Logger; telnyx
       await new Promise<void>((resolve, reject) => s.close((err) => (err ? reject(err) : resolve())));
     },
   };
+}
+
+const JSON_TYPE = "application/json; charset=utf-8";
+
+function send(res: ServerResponse, status: number, body: string, type = "text/plain; charset=utf-8"): void {
+  res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
+  res.end(body);
 }
 
 export { pickGpu, PRIMARY_GPU, BACKUP_GPU };

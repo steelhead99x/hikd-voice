@@ -25,6 +25,8 @@ test("sentence chunker cuts early clause, then sentences, keeps abbreviations", 
 test("noise transcripts are ignored", () => {
   assert.equal(isNoise("Thank you."), true);
   assert.equal(isNoise("I'd like to book a call"), false);
+  assert.equal(isNoise(" ... "), true);
+  for (const speech of ["415-555-0123", "(415) 555-0123.", "4:30", "Привет"]) assert.equal(isNoise(speech), false, speech);
 });
 
 test("delivery uncertainty remains distinct from an unsupported success claim", () => {
