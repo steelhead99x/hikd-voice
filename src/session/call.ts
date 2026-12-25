@@ -61,6 +61,10 @@ type State = "idle" | "listening" | "thinking" | "speaking" | "closing" | "ended
 const FRAME_MS = 20;
 const PREROLL_MS = 300;
 const STT_TAIL_MS = 80;
+/** Audio kept ahead of the caller, to cover network jitter. */
+const PLAYOUT_LEAD_MS = 60;
+/** A stalled model must not leave the caller in silence for the rest of the call. */
+const MODEL_TIMEOUT_MS = 45_000;
 
 export class CallSession {
   #d: CallSessionDeps;
@@ -220,7 +224,7 @@ export class CallSession {
     this.#generating = false;
     this.#out = [];
     this.#ttsCarry = new Int16Array(0);
-    this.#outStarted = false;
+    this.#playedTo = 0;
     this.#queue = Promise.resolve();
     this.#d.send?.(clearOut());
     if (!this.#pendingHangup) this.#state = "listening";
@@ -338,7 +342,7 @@ export class CallSession {
         ...(!this.#d.sharedHistoryLimit ? {
           memory: { thread: this.#d.memory.thread, resource: this.#d.memory.resource, options: this.#d.memory.options },
         } : {}),
-        abortSignal: ctl.signal,
+        abortSignal: AbortSignal.any([ctl.signal, AbortSignal.timeout(MODEL_TIMEOUT_MS)]),
         requestContext,
         maxSteps: aboutLine ? 1 : 5,
         modelSettings: aboutLine ? { maxOutputTokens: 40, temperature: 0 } : { maxOutputTokens: 1536, ...(this.#d.sharedHistoryLimit ? { temperature: 0 } : {}) },
@@ -491,12 +495,16 @@ export class CallSession {
     if (this.#out.length && this.#state !== "closing") this.#state = "speaking";
   }
 
-  /** Send one frame every 20 ms (three at once when starting, to cover network jitter). */
+  /**
+   * Send frames until the caller is PLAYOUT_LEAD_MS ahead. Working from the clock instead of
+   * counting ticks matters because the interval runs late, and the lead would drain mid-sentence.
+   */
   #pump(): void {
     if (this.#state === "ended") return;
-    const n = this.#out.length > 0 && this.#outStarted ? 1 : Math.min(3, this.#out.length);
-    this.#outStarted = this.#out.length > 0;
-    for (let i = 0; i < n; i++) {
+    const now = performance.now();
+    this.#playedTo = Math.max(this.#playedTo, now);
+    while (this.#out.length && this.#playedTo + FRAME_MS <= now + PLAYOUT_LEAD_MS) {
+      this.#playedTo += FRAME_MS;
       const { pcm, onFrame } = this.#out.shift()!;
       this.#recording?.capture(1, pcm);
       this.#d.tap?.agent?.(pcm);
@@ -513,7 +521,8 @@ export class CallSession {
       }
     }
   }
-  #outStarted = false;
+  /** When the audio sent so far finishes playing. */
+  #playedTo = 0;
 
   /** end_call tool: finish speaking, then hang up. */
   requestHangup(): void {
@@ -525,7 +534,7 @@ export class CallSession {
     this.#generating = false;
     this.#out = [];
     this.#ttsCarry = new Int16Array(0);
-    this.#outStarted = false;
+    this.#playedTo = 0;
     this.#queue = Promise.resolve();
     this.#d.send?.(clearOut());
     this.#state = "closing";

@@ -40,6 +40,10 @@ Do not set `MOQ_MIRROR_URL`. That encrypted mirror adapter is still rejected at 
 
 For production, prefer a dedicated prefix under a moq.pro account rather than a shared anon namespace. If the relay starts returning unauthorized, you need a moq.pro JWT that can publish and subscribe to `hikd-voice/**` (or a narrower prefix you choose). A payment method on the moq.pro account is required only if you attach moq.pro Voice AI ($0.01/min), which this outbound hikd-voice path does not use.
 
+## When the relay connection drops
+
+The edge and the GPU each reconnect by themselves, waiting 0.5 s at first and up to 10 s between attempts. Look for `relay connection down` (GPU) and `health subscription down` (edge) in the logs. GPU heartbeats use the same connection as call offers, so the edge stops choosing a GPU that cannot hear offers. Calls in progress at the time of the drop end, and the edge hangs up the phone leg.
+
 ## Recommended layout
 
 1. **Thin public edge** (Cloudflare Container at `vps.hikd.ai`, or a small VPS with a public IP; not a Worker rewrite and not cloudflared into the GPU):

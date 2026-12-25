@@ -16,6 +16,8 @@ export interface WarmStatus {
 }
 
 const PING_TEXT = "ready";
+/** A model that hangs must turn the heartbeat unhealthy, not leave the last good status in place. */
+const LLM_TIMEOUT_MS = 60_000;
 
 export async function warmupModels(cfg: Config): Promise<WarmStatus> {
   const started = performance.now();
@@ -28,7 +30,7 @@ export async function warmupModels(cfg: Config): Promise<WarmStatus> {
     const said = await voice.transcribePcm(tts.pcm, tts.sampleRate || sttRate);
     status.stt = typeof said === "string"; // even empty is a live endpoint
     const agent = createCallAgent({ cfg, name: "warmup", instructions: "Reply with the single word ready.", tools: {} });
-    const stream = await agent.stream("Say ready.", { ...(llmProviderOptions(cfg) ? { providerOptions: llmProviderOptions(cfg) } : {}) });
+    const stream = await agent.stream("Say ready.", { abortSignal: AbortSignal.timeout(LLM_TIMEOUT_MS), ...(llmProviderOptions(cfg) ? { providerOptions: llmProviderOptions(cfg) } : {}) });
     let got = false;
     for await (const tok of stream.textStream as unknown as AsyncIterable<string>) {
       if (tok) {

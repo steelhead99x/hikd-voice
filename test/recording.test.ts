@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -119,4 +119,28 @@ test("mail gateway distinguishes throttling, non-delivery and uncertain outcomes
   assert.equal(await send(async () => new Response(null, { status: 403 })), "rejected");
   assert.equal(await send(async () => Response.json({ success: true, result: { suppressed_recipients: ["b@example.test"] } })), "rejected");
   assert.equal(await send(async () => { throw new Error("network closed"); }), "uncertain");
+});
+
+test("a recording that cannot be encoded does not hold back the next one", async (t) => {
+  const spoolDir = await mkdtemp(join(tmpdir(), "voice-recording-test-"));
+  const config = { spoolDir, accountId: "a".repeat(32), token: "not-a-secret", from: "a@example.test", to: "b@example.test" };
+  let sent = 0;
+  const outbox = new RecordingOutbox(config, () => {}, async () => {
+    sent++;
+    return Response.json({ success: true, result: { queued: ["b@example.test"] } });
+  }, async (wav) => {
+    if (wav.toString() === "broken") throw new Error("cannot encode");
+    return Buffer.from("OggS stub OpusHead");
+  });
+  t.after(async () => {
+    await outbox.close();
+    await rm(spoolDir, { recursive: true, force: true });
+  });
+  await outbox.drain();
+  const [dir] = await readdir(spoolDir);
+  await writeFile(join(spoolDir, dir!, "1.wav"), "broken");
+  await writeFile(join(spoolDir, dir!, "2.wav"), "fine");
+  await outbox.drain();
+  assert.equal(sent, 1);
+  assert.deepEqual(await readdir(join(spoolDir, dir!)), ["1.wav"]);
 });

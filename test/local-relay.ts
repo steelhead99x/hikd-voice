@@ -42,7 +42,9 @@ export async function startLocalRelay(): Promise<LocalRelay> {
       for (;;) {
         const group = await sub.recvGroup();
         if (!group) break;
-        const copy = track.appendGroup();
+        // Groups can arrive out of order. Keep their numbers, as a real relay does.
+        const copy = new Moq.Group.Producer(group.sequence);
+        track.writeGroup(copy);
         for (let frame = await group.readFrame(); frame; frame = await group.readFrame()) copy.writeFrame(frame);
         copy.close();
       }

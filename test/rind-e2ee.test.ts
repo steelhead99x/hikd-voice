@@ -66,3 +66,27 @@ test("per-call track cipher rotates keys, rejects replays and tampering, and hid
   assert.throws(() => peer.open(flipped, new Uint8Array(0)), RindTamperError);
   assert.throws(() => peer.open(envelope, new Uint8Array(0)), RindTamperError);
 });
+
+test("a forged frame cannot use up a sequence number, and old frames stay refused", async () => {
+  const rind = await loadRind();
+  const callKey = deriveCallKey(rind, parseRootSecret("test-root-secret-not-for-production-0001"), "call-2");
+  const make = () => new RindTrackCipher(rind, callKey, "hikd-voice/session/call-2/request", "media");
+  const none = new Uint8Array(0);
+  const [sender, receiver] = [make(), make()];
+  const first = sender.seal(new Uint8Array([1]), none);
+  const forged = new Uint8Array(first);
+  forged[forged.length - 1]! ^= 1;
+  assert.throws(() => receiver.open(forged, none), RindTamperError);
+  assert.deepEqual([...receiver.open(first, none)], [1], "the genuine frame still opens");
+  for (let i = 0; i < 5_000; i++) receiver.open(sender.seal(new Uint8Array([2]), none), none);
+  assert.throws(() => receiver.open(first, none), /replayed/);
+  const beforeRotation = sender.seal(new Uint8Array([3]), none);
+  sender.rotate();
+  receiver.open(sender.seal(new Uint8Array([4]), none), none);
+  assert.throws(() => receiver.open(beforeRotation, none), /retired epoch/);
+});
+
+test("a mistyped hex root secret is refused instead of decoding to zeros", () => {
+  assert.throws(() => parseRootSecret("hex:" + "zz".repeat(32)), /hexadecimal/);
+  assert.equal(parseRootSecret("hex:" + "0f".repeat(32)).length, 32);
+});

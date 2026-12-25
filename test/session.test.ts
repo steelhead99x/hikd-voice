@@ -229,6 +229,30 @@ test("natural conversation uses a corrected name as unverified context", async (
   assert.equal(screening.state().callerName, "Taylor Morgan");
 });
 
+test("playout keeps pace with the clock when the timer runs late", async (t) => {
+  const cfg = loadConfig(baseEnv({ TTS_FORMAT: "pcm" }));
+  const core = await loadAudioCore();
+  const codec = new TelephonyCodec(core, "PCMU", 8000);
+  const voice = new OpenAICompatibleVoice({ listening: cfg.stt, speech: cfg.tts, fetch: async () => new Response(new Uint8Array(24_000 * 2 * 3)) });
+  let frames = 0;
+  let firstAt = 0;
+  const session = new CallSession({
+    cfg, core, codec, voice, agent: {} as Agent,
+    memory: { thread: "call", resource: "call", options: {} },
+    speaker: "test", greeting: "Hello", closing: "Goodbye", maxCallSeconds: 10,
+    send: () => { firstAt ||= performance.now(); frames++; }, hangup: () => {}, log: () => {},
+  });
+  t.after(() => session.end());
+  session.start();
+  await t.waitFor(() => assert.ok(frames > 0));
+  // Hold the event loop past a tick over and over, as a busy process does.
+  const busy = setInterval(() => { const until = performance.now() + 25; while (performance.now() < until); }, 30);
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  clearInterval(busy);
+  const playable = (performance.now() - firstAt) / 20;
+  assert.ok(frames >= playable - 1 && frames <= playable + 4, `${frames} frames for ${playable.toFixed(1)} frame times`);
+});
+
 test("MoQ publishing fails closed without an E2EE provider", () => {
   assert.throws(() => e2eeProvider(true), E2eeUnavailableError);
   assert.equal(e2eeProvider(false), undefined);

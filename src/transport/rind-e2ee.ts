@@ -16,6 +16,8 @@ import { loadRind, type RindCrypto, RIND_KEY_LEN, RIND_NONCE_LEN } from "../cryp
 export const PROFILE_ID = "hikd-rind-track-01";
 const MAGIC = Buffer.from("HKVE");
 const VERSION = 1;
+/** Frames older than this many sequence numbers are refused, whether or not they were seen. */
+const REPLAY_WINDOW = 4096;
 
 export class RindTamperError extends Error {
   constructor(message = "rind ciphertext failed authentication") {
@@ -70,6 +72,9 @@ export class RindTrackCipher implements TrackCipher {
   #epoch: number;
   #seq = 0;
   #seen = new Set<number>();
+  #highest = -1;
+  #openEpoch: number;
+  #key?: { epoch: number; value: Uint8Array };
   constructor(
     private readonly rind: RindCrypto,
     private readonly callKey: Uint8Array,
@@ -78,6 +83,7 @@ export class RindTrackCipher implements TrackCipher {
     epoch = 0,
   ) {
     this.#epoch = epoch;
+    this.#openEpoch = epoch;
   }
 
   get epoch(): number {
@@ -87,13 +93,17 @@ export class RindTrackCipher implements TrackCipher {
   rotate(): number {
     this.#epoch += 1;
     this.#seq = 0;
-    this.#seen.clear();
     return this.#epoch;
+  }
+
+  #trackKey(epoch: number): Uint8Array {
+    if (this.#key?.epoch !== epoch) this.#key = { epoch, value: deriveTrackKey(this.rind, this.callKey, this.track, epoch) };
+    return this.#key.value;
   }
 
   seal(plaintext: Uint8Array, aad: Uint8Array): Uint8Array {
     const seq = this.#seq++;
-    const key = deriveTrackKey(this.rind, this.callKey, this.track, this.#epoch);
+    const key = this.#trackKey(this.#epoch);
     const nonce = this.rind.randomBytes(RIND_NONCE_LEN);
     const bound = aad.length ? aad : encodeAad(this.broadcast, this.track, this.#epoch, seq);
     const ct = this.rind.seal(key, nonce, bound, plaintext);
@@ -110,19 +120,26 @@ export class RindTrackCipher implements TrackCipher {
     if (looksLikePlaintextEnvelope(ciphertext)) throw new RindTamperError("refusing plaintext MoQ payload");
     const seq = new DataView(ciphertext.buffer, ciphertext.byteOffset).getUint32(0, true);
     const { epoch, nonce, ciphertextAndTag } = unpackSealed(ciphertext.slice(4));
-    if (this.#seen.has(seq) && epoch === this.#epoch) throw new RindTamperError("replayed rind frame");
-    this.#seen.add(seq);
-    if (this.#seen.size > 4096) {
-      const first = this.#seen.values().next().value;
-      if (first !== undefined) this.#seen.delete(first);
-    }
-    const key = deriveTrackKey(this.rind, this.callKey, this.track, epoch);
+    if (epoch < this.#openEpoch) throw new RindTamperError("rind frame from a retired epoch");
+    if (epoch === this.#openEpoch && (this.#seen.has(seq) || seq <= this.#highest - REPLAY_WINDOW)) throw new RindTamperError("replayed rind frame");
+    const key = this.#trackKey(epoch);
     const bound = aad.length ? aad : encodeAad(this.broadcast, this.track, epoch, seq);
+    let plaintext: Uint8Array;
     try {
-      return this.rind.open(key, nonce, bound, ciphertextAndTag);
+      plaintext = this.rind.open(key, nonce, bound, ciphertextAndTag);
     } catch (err) {
       throw new RindTamperError(err instanceof Error ? err.message : "authentication failed");
     }
+    // Only an authentic frame may use up a sequence number or move us to the sender's new epoch.
+    if (epoch > this.#openEpoch) {
+      this.#openEpoch = epoch;
+      this.#seen.clear();
+      this.#highest = -1;
+    }
+    this.#seen.add(seq);
+    this.#highest = Math.max(this.#highest, seq);
+    if (this.#seen.size > REPLAY_WINDOW) this.#seen.delete(this.#seen.values().next().value!);
+    return plaintext;
   }
 }
 
@@ -150,7 +167,7 @@ export function parseRootSecret(value: string | undefined): Uint8Array {
   if (!raw) throw new Error("E2EE_ROOT_SECRET is required for MoQ media; it must never be committed or sent to moq.pro");
   if (raw.startsWith("hex:")) {
     const hex = raw.slice(4).replace(/\s+/g, "");
-    if (hex.length < 64 || hex.length % 2) throw new Error("E2EE_ROOT_SECRET hex: value must be at least 32 bytes");
+    if (hex.length < 64 || hex.length % 2 || !/^[0-9a-f]+$/i.test(hex)) throw new Error("E2EE_ROOT_SECRET hex: value must be at least 32 bytes of hexadecimal");
     return Uint8Array.from({ length: hex.length / 2 }, (_, i) => Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16));
   }
   const buf = Buffer.from(raw, "utf8");
