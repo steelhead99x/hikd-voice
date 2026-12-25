@@ -21,7 +21,7 @@ Caller ──► Telnyx (628 / 213 / 661 / 747)
               └── booking HTTPS → uc.hikd.ai calendar
 ```
 
-**Fallback (today's live path):** Telnyx → `voice.hikd.ai` → Cloudflare Tunnel `alienware-gpu-worker` → `127.0.0.1:39610` on Alienware. Works, but it is inbound tunneling into the tower and is not the product design.
+**Fallback:** `voice.hikd.ai` → Cloudflare Tunnel `gaming-001-hikd-voice` → `127.0.0.1:39610` on gaming-001 (checked 25 December 2026; it was Alienware before 6 December). It is inbound tunneling into the GPU host and is not the product design.
 
 **Flag:** `uc.hikd.ai` is still the `hikd-uc` Worker (SMS/calendar, not live audio). Do not use Cloudflare MoQ or reuse a `ptsn-voice` Worker for the bridge.
 
@@ -30,7 +30,7 @@ Caller ──► Telnyx (628 / 213 / 661 / 747)
 | Path | Time to first audio / path delay | Label |
 |---|---|---|
 | Recommended: GPU outbound + VPS + moq.pro, models warm | **0.85–1.30 s** | **estimate** (warm live baseline 0.80–1.03 s + edge/MoQ hops) |
-| Fallback: CF tunnel into Alienware, warm | **0.80 / 1.01 / 1.03 s** (628 / 661 / 213) | **measured** 29 Nov 2026, 7:10–7:11 PM PT (America/Los_Angeles) |
+| Fallback: CF tunnel, then into Alienware, warm | **0.80 / 1.01 / 1.03 s** (628 / 661 / 213) | **measured** 29 Nov 2026, 7:10–7:11 PM PT (America/Los_Angeles) |
 | Fallback: same path, first 747 call | **10.27 s** | **measured** 7:05:45 PM PT; cold start 9 s after the app was created |
 | Telnyx-hosted KD's Assistant (rollback) | median **772 ms**, p95 **1,734 ms** | **measured** vendor, 28 Nov, n=22 |
 | Hosted moq.pro Voice AI / Pipecat | **0.7–1.5 s** warm | **estimate** |

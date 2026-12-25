@@ -4,7 +4,7 @@ This is the path for the working final demo and the product. The home GPU (Alien
 
 Cloudflare stays **DNS and routing only**. Do not point `MOQ_RELAY_URL` at a Cloudflare MoQ API or a `*.cfargotunnel.com` hostname.
 
-Tunneling into the tower (`alienware-gpu-worker`, `gaming-001-voice`) is a documented fallback only. See [architecture.md](architecture.md).
+Tunneling into the tower (`gaming-001-hikd-voice`) is a documented fallback only. See [architecture.md](architecture.md).
 
 ## What already works
 
@@ -65,8 +65,8 @@ The edge and the GPU each reconnect by themselves, waiting 0.5 s at first and up
 
 Only if the edge VM is not ready:
 
-- Today's live path: `voice.hikd.ai` is a proxied CNAME to `alienware-gpu-worker`, ingress `http://127.0.0.1:39610`.
-- That is a Cloudflare Tunnel into the GPU tower. It works, and it is the current production ingress, but it is not the final demo or product design.
+- `voice.hikd.ai` reaches the tunnel `gaming-001-hikd-voice`, ingress `http://127.0.0.1:39610`, served by `hikd-voice-failover` on gaming-001 (checked 25 December 2026).
+- That is a Cloudflare Tunnel into the GPU tower. It works, but it is not the final demo or product design.
 - Rollback of number routing itself is still the TeXML / previous Call Control apps in [cutover.md](cutover.md). Do not change live Telnyx routing from this runbook until that is approved.
 
 ## What is not wired yet
@@ -74,7 +74,7 @@ Only if the edge VM is not ready:
 - The thin Telnyx↔moq.pro edge process (needs a public VPS; must not be a Cloudflare Worker).
 - Pipecat hang catalog / codec negotiation on these tracks.
 - Encrypted track ciphers and `MOQ_MIRROR_URL`.
-- Automatic cutover of `voice.hikd.ai` off `alienware-gpu-worker`. That DNS change is a live routing change and needs an explicit go-ahead.
+- Automatic cutover of `voice.hikd.ai` off its tunnel. That DNS change is a live routing change and needs an explicit go-ahead.
 
 ## gaming-001 (primary) and Alienware (backup)
 
@@ -82,7 +82,8 @@ Only if the edge VM is not ready:
 - The process preloads STT/LLM/TTS and pings them every `KEEP_WARM_MS`. systemd `Restart=always`.
 
 - On gaming-001, install the user units `deploy/hikd-voice-gpu-mastra.service`, `deploy/hikd-voice-gpu-pipecat.service`, and `deploy/hikd-voice-pipecat-pipeline.service` (Restart=always). Env lives in `/home/admin/.config/hikd-voice/gpu.env` (0600). The JWT is `/home/admin/.secrets/moq-pro-hikd.jwt` and the rind root is `/home/admin/.secrets/hikd-e2ee-root` (both 0600, never in the repo). Set `MOQ_RELAY_URL=https://cdn.moq.pro/hikd`. Leave the caller blacklist unset until Kyle provides names. Do not stop the existing `ptsn-llm` llama-server on GPU1 or the Ground Control `ffmpeg` process.
-- Alienware uses the same unit with `GPU_ID=alienware`. Outbound MoQ only on both.
+- Alienware uses the same unit with `GPU_ID=alienware`. Outbound MoQ only on both. Its voice units were disabled when checked on 25 December 2026.
+- The running install on gaming-001 is the git checkout `/home/kyle/code/hikd-voice`, with user units `hikd-voice-failover`, `hikd-voice-gpu-mastra`, `hikd-voice-gpu-pipecat` and `hikd-voice-native-pipecat`. `hikd-voice-watchdog.timer` restarts a GPU worker that `vps.hikd.ai/readyz` stops listing. The edge container is deployed separately.
 - The VPS edge (`deploy/hikd-voice-edge.service` or `Dockerfile.edge`) needs the same `E2EE_ROOT_SECRET`, Telnyx keys, and `PUBLIC_MEDIA_URL` on the VPS. It rejects calls if neither GPU is warm.
 - Do not change Telnyx routing or `voice.hikd.ai` until Kyle approves the cutover.
 - Caller-name blacklist: put names in `/etc/hikd-voice/blacklist.txt` and set `CALLER_NAME_BLACKLIST_FILE`. Never commit that file.

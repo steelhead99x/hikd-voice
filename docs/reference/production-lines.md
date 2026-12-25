@@ -1,6 +1,6 @@
 # Production line bindings
 
-Use these with the `overlays/hikd` template overlay. They are not applied automatically. Put them in the Alienware / `voice.hikd.ai` environment.
+Use these with the `overlays/hikd` template overlay. They are not applied automatically. Put them in the environment of the voice units on gaming-001.
 
 ```
 TEMPLATE_DIRS=./overlays/hikd

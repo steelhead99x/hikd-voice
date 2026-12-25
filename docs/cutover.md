@@ -71,7 +71,7 @@ curl -g -X PATCH -H "Authorization: Bearer $TELNYX_API_KEY" \
   "https://api.telnyx.com/v2/phone_numbers/{NUMBER_ID}/voice"
 ```
 
-## If the Alienware (or voice.hikd.ai) is down
+## If gaming-001 (or voice.hikd.ai) is down
 
 `hikd Local Voice` has an empty `webhook_event_failover_url`. Inbound calls will fail or hang until the webhook answers.
 
