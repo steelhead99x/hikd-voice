@@ -11,7 +11,8 @@ import { createHostedMoqTransport, relayJwtFromEnv, type MoqRelayConnectOptions 
 import { callTrackCiphers, parseRootSecret } from "../transport/rind-e2ee.ts";
 import {
   decodeOffer,
-  startHealthPublisher,
+  keepRelayAttached,
+  publishHealth,
   subscribeTrack,
   type CallOffer,
 } from "./control.ts";
@@ -20,6 +21,7 @@ import type { GpuId } from "./health.ts";
 import { startVoiceMoqSession } from "./run-session.ts";
 import { startKeepWarm, type WarmStatus } from "./warmup.ts";
 import { recordingOutbox } from "../voice/recording.ts";
+import { RecentIds } from "../security/request.ts";
 
 export interface GpuRuntime {
   stop(): Promise<void>;
@@ -49,32 +51,16 @@ export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: 
     log("info", "warmup", { gpu: gpuId, framework, ...status });
   }, cfg.gpu?.keepWarmMs);
 
-  const health = await startHealthPublisher({
-    ...relay,
-    rind,
-    rootSecret: root,
-    gpuId,
-    framework,
-    intervalMs: 3_000,
-    health: () => ({
-      gpuId,
-      framework,
-      warm: latest.warm || Boolean(opts.echo),
-      stt: latest.stt || Boolean(opts.echo),
-      llm: latest.llm || Boolean(opts.echo),
-      tts: latest.tts || Boolean(opts.echo),
-      activeCalls: calls.size,
-      ts: Date.now(),
-    }),
-  });
-
-  const { connectMoqRelay } = await import("../transport/moq-relay.ts");
-  const offerConn = await connectMoqRelay(relay);
-  const sub = await subscribeTrack(offerConn, offerBroadcastPath(gpuId, framework), (payload) => {
+  // The relay replays recent offers to a new subscription, so remember which ones were handled.
+  const offers = new RecentIds();
+  const onOffer = (payload: Uint8Array) => {
     void (async () => {
       const offer = decodeOffer(rind, root, gpuId, framework, payload);
-      if (stopping || calls.has(offer.callId) || offer.gpuId !== gpuId || offer.framework !== framework) return;
-      if (calls.size >= cfg.security.maxConcurrentCalls) return;
+      if (stopping || !offers.add(offer.callId) || offer.gpuId !== gpuId || offer.framework !== framework) return;
+      if (calls.size >= cfg.security.maxConcurrentCalls) {
+        log("warn", "offer declined: too many concurrent calls", { call: shortCallId(offer.callId) });
+        return;
+      }
       let closeTransport: (() => void) | undefined;
       let closeSession: (() => void) | undefined;
       const done = () => {
@@ -84,7 +70,7 @@ export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: 
         closeTransport?.();
       };
       calls.set(offer.callId, done);
-      log("info", "offer received", { call: offer.callId, framework: offer.framework });
+      log("info", "offer received", { call: shortCallId(offer.callId), framework: offer.framework });
       try {
         const transport = await createHostedMoqTransport({
           ...relay,
@@ -111,20 +97,43 @@ export async function startGpuRuntime(cfg: Config, opts: { log?: Logger; echo?: 
         throw error;
       }
     })().catch((err) => log("error", "offer failed", { err: String((err as Error)?.message ?? err) }));
-  });
+  };
+  // Heartbeats share the offer connection, so a GPU that cannot hear offers stops looking healthy.
+  const control = keepRelayAttached(relay, (conn) => {
+    const health = publishHealth(conn, {
+      rind,
+      rootSecret: root,
+      gpuId,
+      framework,
+      health: () => ({
+        gpuId,
+        framework,
+        warm: latest.warm,
+        stt: latest.stt,
+        llm: latest.llm,
+        tts: latest.tts,
+        activeCalls: calls.size,
+        ts: Date.now(),
+      }),
+    });
+    const sub = subscribeTrack(conn, offerBroadcastPath(gpuId, framework), onOffer);
+    return () => {
+      sub.stop();
+      health.stop();
+    };
+  }, (reason, retryMs) => log("warn", "relay connection down", { gpu: gpuId, framework, reason, retryMs }));
+  await control.ready;
 
   log("info", "gpu runtime ready", { gpu: gpuId, framework, note: "outbound MoQ only; do not expose inbound voice ports" });
 
   return {
     async stop() {
       stopping = true;
-      sub.stop();
-      health.stop();
+      control.stop();
       warm?.stop();
       for (const c of calls.values()) {
         try { c(); } catch { /* already */ }
       }
-      offerConn.close();
       await recordings?.close();
     },
   };

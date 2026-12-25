@@ -8,6 +8,8 @@ import { createEdgeBridge } from "./edge/bridge.ts";
 
 async function main() {
   const cfg = loadConfig();
+  // The MoQ client traces track paths, which contain full call control ids, to console.debug.
+  if (cfg.logLevel !== "debug") console.debug = () => {};
   if (!cfg.e2eeRootSecret) throw new ConfigError("E2EE_ROOT_SECRET is required on the edge so moq.pro only sees ciphertext");
   const edge = await createEdgeBridge(cfg);
   const server = await edge.listen();

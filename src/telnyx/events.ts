@@ -54,6 +54,7 @@ export function parseMediaFrame(text: string): MediaFrame {
   } catch {
     return { event: "error", title: "malformed frame" };
   }
+  if (!m || typeof m !== "object") return { event: "error", title: "malformed frame" };
   const sub = (k: string) => (m[k] && typeof m[k] === "object" ? (m[k] as Record<string, unknown>) : {});
   switch (m.event) {
     case "connected":

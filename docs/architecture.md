@@ -6,17 +6,23 @@ Preferred design: the assistant runs **with no inbound or tunnel access to the h
 
 | Component | Where it runs | Role |
 |---|---|---|
-| PSTN / four production lines | Telnyx | +1 628 Ranch Desk, +1 213 Job Assistant, +1 661 Meeting Watch, +1 747 Night Operator. hikd Local Voice Call Control app `3104307874113783214` (today pointed at `https://voice.hikd.ai/telnyx/webhook`). |
+| PSTN / four production lines | Telnyx | +1 628 Ranch Desk, +1 213 Job Assistant, +1 661 Meeting Watch, +1 747 Night Operator. hikd Local Voice Call Control app `3104307874113783214` (pointed at `https://voice.hikd.ai/telnyx/webhook` on 29 November 2026). |
 | Thin public edge (recommended) | Cloudflare Container at `vps.hikd.ai` (or a plain VPS) | Telnyx webhooks + media ↔ publish/subscribe on moq.pro. Implemented as the existing Node `cli-edge` in a Container, **not** a Worker rewrite of the media path, **not** cloudflared into the GPU. Do not change `voice.hikd.ai` or Telnyx routing until cutover is approved. |
 | moq.pro relay | `cdn.moq.pro` (anon path `/anon`, optional `?jwt=`) | Public MoQ CDN. Inbound to the CDN is free; outbound egress is $0.04/GB. This is not SIP/PSTN ingest. |
-| hikd-voice | Home GPU (Alienware / gaming-001) or a cloud GPU | Shared assistant core + per-line persona. Local Parakeet, LLM, Kokoro. **Outbound-only** MoQ to `cdn.moq.pro`. |
+| hikd-voice | Home GPU (gaming-001 today; Alienware's voice units are disabled) or a cloud GPU | Shared assistant core + per-line persona. Local Parakeet, LLM, Kokoro. **Outbound-only** MoQ to `cdn.moq.pro`. |
 | Booking / SMS / UC | `uc.hikd.ai` | Calendar slots/book (`/webhooks/telnyx/assistant/{slots,book}`) and SMS/UC inbox. **Today this hostname is the `hikd-uc` Cloudflare Worker.** It is not on the live audio path, but booking from a call still uses it. |
 | DNS | Cloudflare zone `hikd.ai` | A/AAAA or CNAME only. Orange-cloud proxy is acceptable as a reverse proxy; it must not front a Tunnel or a Worker for `voice.hikd.ai`. |
 | Rollback | Telnyx-hosted KD's Assistant / TeXML | Assistant `assistant-3e340e0a-…`, version `20261123T192401269286`. See [cutover.md](cutover.md). |
 
 ### Current production (fallback) — flag
 
-`voice.hikd.ai` is a **proxied CNAME** to `111e193f-2f45-4d41-b74b-904043bd7d3c.cfargotunnel.com`, tunnel name `alienware-gpu-worker` (healthy), ingress `voice.hikd.ai` → `http://127.0.0.1:39610` on the tower. `GET /healthz` returns `ok`. There is no Worker route on `voice.hikd.ai` itself, but **Cloudflare Tunnel is in the voice path today**. `gaming-001-voice` is a second healthy tunnel. A historical `ptsn-voice` Worker must not be reused for the Telnyx↔MoQ bridge. Do not use `developers.cloudflare.com/moq`.
+Checked 25 December 2026. `voice.hikd.ai` reaches **gaming-001**, not Alienware, through the Cloudflare Tunnel `gaming-001-hikd-voice` (`46eadff8-c357-4649-b5ca-5eff5c457d78`, set up 6 December 2026). Its ingress is `voice.hikd.ai` → `http://127.0.0.1:39610`, where the `hikd-voice-failover` unit listens. `GET /healthz` returns `ok`, and the request shows up in the tunnel's counters on gaming-001. So **Cloudflare Tunnel is still in this path**.
+
+The older tunnel `alienware-gpu-worker` (`111e193f-2f45-4d41-b74b-904043bd7d3c`) is still up and still lists `voice.hikd.ai`, but the voice units on Alienware are disabled and nothing listens on port 39610 there. Do not count on Alienware as a voice backup until those units run again.
+
+The edge at `vps.hikd.ai` is live as well. Its `/readyz` lists the Mastra and Pipecat workers, both on gaming-001. The failover log shows no Telnyx webhooks since 6 December. Which hostname the Telnyx app posts to was not checked on 25 December, so check it before changing either path.
+
+A historical `ptsn-voice` Worker must not be reused for the Telnyx↔MoQ bridge. Do not use `developers.cloudflare.com/moq`.
 
 ## Recommended call flow (no tunnel into the tower)
 
@@ -34,11 +40,11 @@ Home GPU (outbound only) ──────────────────�
 
 Starlink CGNAT is why the GPU cannot take inbound without a tunnel or this public-edge bridge.
 
-## Fallback call flow (today)
+## Fallback call flow
 
 ```
 PSTN caller → Telnyx → https://voice.hikd.ai (Cloudflare proxy + cloudflared tunnel)
-  → 127.0.0.1:39610 hikd-voice on Alienware
+  → 127.0.0.1:39610 hikd-voice-failover on gaming-001
 ```
 
 ## Latency
@@ -83,7 +89,7 @@ US local numbers remain about $1.00/mo each (fixed).
 
 - Number-level rollback: 628 and 213 → TeXML app `3086342158471398618`; 747 → hi-kd UC Voice `3098966235166016785`; 661 previous connection is unknown — do not guess. Details in [cutover.md](cutover.md).
 - Leave KD's Assistant in place; do not delete it.
-- If the VPS edge or moq.pro is down, the fallback is the existing `alienware-gpu-worker` tunnel, then Telnyx-hosted KD's Assistant.
+- If the VPS edge or moq.pro is down, the fallback is the existing `gaming-001-hikd-voice` tunnel, then Telnyx-hosted KD's Assistant.
 - 661 still has `inbound_call_screening: reject_calls` and SMS still pointed at uc.hardknox.org — confirm before relying on that line.
 
 ## Related
@@ -95,7 +101,7 @@ US local numbers remain about $1.00/mo each (fixed).
 
 ## Two assistants and gaming-001 (29 November 2026)
 
-Primary GPU: **gaming-001**, always on, outbound MoQ only, models kept hot. Backup: **Alienware**, same outbound pattern. The edge fails over if gaming-001 heartbeats are stale or not warm, and rejects the call cleanly if neither GPU is ready.
+Primary GPU: **gaming-001**, always on, outbound MoQ only, models kept hot. Backup: **Alienware**, same outbound pattern (its voice units were disabled when checked on 25 December 2026). The edge fails over if gaming-001 heartbeats are stale or not warm, and rejects the call cleanly if neither GPU is ready.
 
 | Number | Persona | Assistant |
 |---|---|---|

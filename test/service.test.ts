@@ -196,6 +196,30 @@ test("a reconnected media socket can start a session and is closed on carrier ha
   assert.equal(svc.activeCalls, 0);
 });
 
+test("malformed media frames are dropped and shutdown hangs up live calls", async (t) => {
+  const { svc, signed, actions, logs } = await setup();
+  const server = await svc.listen();
+  const port = (server.address() as AddressInfo).port;
+  const init = await signed(initiated("c-malformed"));
+  await svc.handleWebhook(init.raw, init.headers);
+  await t.waitFor(() => assert.equal(actions[0]?.action, "answer"));
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/telnyx/media${new URL(String(actions[0]!.body.stream_url)).search}`);
+  t.after(() => ws.terminate());
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", resolve);
+    ws.once("error", reject);
+  });
+  ws.send(JSON.stringify({ event: "start", start: {} }));
+  await t.waitFor(() => assert.ok(logs.some((log) => log.startsWith("session started"))));
+  await tick();
+  ws.send("null");
+  ws.send(JSON.stringify({ event: "media", media: { track: "inbound", payload: "%%%" } }));
+  await t.waitFor(() => assert.equal(logs.filter((log) => log.startsWith("media frame error")).length, 2));
+  assert.equal(ws.readyState, ws.OPEN);
+  await svc.close();
+  assert.equal(actions.at(-1)!.action, "hangup");
+});
+
 test("a moq.pro offer uses the same number-to-persona map as Telnyx", async () => {
   const run = await setup({
     ALLOWED_NUMBERS: "+16285611999,+12138741086",
@@ -209,10 +233,10 @@ test("a moq.pro offer uses the same number-to-persona map as Telnyx", async () =
   assert.ok(ranch.tools.includes("feed_once"));
   assert.match(ranch.greeting, /Ranch Desk/);
   assert.match(ranch.greeting, /May I have your name/);
-  assert.doesNotMatch(ranch.greeting, /\\bKyle\\b|\\bKD\\b/);
+  assert.doesNotMatch(ranch.greeting, /\bKyle\b|\bKD\b/);
   const job = JSON.parse(run.svc.handleMoqOffer({ callId: "m2", to: "+12138741086" }).body);
   assert.equal(job.templateId, "job-assistant");
   assert.match(job.greeting, /May I have your name/);
-  assert.doesNotMatch(job.greeting, /\\bKyle\\b|\\bKD\\b/);
+  assert.doesNotMatch(job.greeting, /\bKyle\b|\bKD\b/);
   assert.equal(run.svc.handleMoqOffer({ callId: "m3", to: "+15550000000" }).status, 403);
 });

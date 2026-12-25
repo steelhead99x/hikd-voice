@@ -187,7 +187,7 @@ export class RecordingOutbox {
       } catch {
         await rename(claim, join(this.#dir, id + ".wav"));
         this.log("error", "recording Opus encoding failed", { id });
-        break;
+        continue; // one unreadable file must not hold back the recordings after it
       }
       const result = await sendRecordingEmail(this.cfg, id, opus, this.fetchImpl);
       if (result === "accepted") {

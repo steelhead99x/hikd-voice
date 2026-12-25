@@ -278,6 +278,7 @@ function attachSession(
   let audioHandler: ((frame: MediaFrame) => void) | undefined;
   let endedHandler: ((reason: string) => void) | undefined;
   let closed = false;
+  const closing = new AbortController();
   let remoteEnd: string | undefined;
   const endFromRemote = (reason: string) => {
     if (closed || remoteEnd !== undefined) return;
@@ -296,7 +297,7 @@ function attachSession(
 
   void (async () => {
     try {
-      const active = await waitForActive(remote, 15_000);
+      const active = await waitForActive(remote, 15_000, closing.signal);
       const sub = active.track(MEDIA_TRACK).subscribe(mediaSubscribeOptions());
       for (;;) {
         const group = await sub.recvGroup();
@@ -330,6 +331,7 @@ function attachSession(
   const close = () => {
     if (closed) return;
     closed = true;
+    closing.abort();
     order.close();
     for (const { group } of pending.values()) group.close();
     pending.clear();
@@ -496,21 +498,33 @@ export async function measureRelayRoundTrip(opts: MoqRelayConnectOptions & { tim
 export async function waitForActive(
   request: { active: Moq.Signals.Getter<Moq.Broadcast.Consumer | undefined> },
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Moq.Broadcast.Consumer> {
-  const deadline = Date.now() + timeoutMs;
-  let active = request.active.peek();
-  while (!active) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error("timed out waiting for MoQ broadcast announcement");
-    await Promise.race([
-      request.active.changed(),
-      sleep(remaining).then(() => {
-        throw new Error("timed out waiting for MoQ broadcast announcement");
-      }),
-    ]);
-    active = request.active.peek();
+  return withDeadline((async () => {
+    let active = request.active.peek();
+    while (!active) {
+      await request.active.changed();
+      active = request.active.peek();
+    }
+    return active;
+  })(), timeoutMs, "timed out waiting for MoQ broadcast announcement", signal);
+}
+
+/** Bound `work`, leaving no timer behind to hold the process open. */
+async function withDeadline<T>(work: Promise<T>, timeoutMs: number, message: string, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      abort = () => reject(signal!.reason);
+      signal?.addEventListener("abort", abort, { once: true });
+    })]);
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener("abort", abort);
   }
-  return active;
 }
 
 async function readFirstPayload(track: Moq.Track.Subscriber, timeoutMs: number): Promise<Uint8Array> {
@@ -521,14 +535,5 @@ async function readFirstPayload(track: Moq.Track.Subscriber, timeoutMs: number):
     if (!frame) throw new Error("empty first group from relay");
     return frame.payload;
   })();
-  return Promise.race([
-    work,
-    sleep(timeoutMs).then(() => {
-      throw new Error("timed out waiting for first MoQ frame");
-    }),
-  ]);
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return withDeadline(work, timeoutMs, "timed out waiting for first MoQ frame");
 }

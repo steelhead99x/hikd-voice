@@ -7,6 +7,8 @@ import { startKeepWarm } from "./gpu/warmup.ts";
 
 async function main() {
   const cfg = loadConfig();
+  // The MoQ client traces track paths, which contain full call control ids, to console.debug.
+  if (cfg.logLevel !== "debug") console.debug = () => {};
   const cmd = process.argv[2] ?? "serve";
   if (cmd === "prune") {
     const days = Number(process.argv[3] ?? 180);

@@ -218,6 +218,8 @@ export function loadConfig(env: Env = process.env): Config {
     .filter(Boolean);
   for (const n of allowed) if (!/^\+\d{6,15}$/.test(n)) throw new ConfigError("ALLOWED_NUMBERS must be comma-separated E.164 numbers");
 
+  const logLevel = (env.LOG_LEVEL?.trim().toLowerCase() || "info") as Config["logLevel"];
+  if (!["debug", "info", "warn", "error"].includes(logLevel)) throw new ConfigError("LOG_LEVEL must be debug, info, warn or error");
   const ttsFormat = env.TTS_FORMAT ?? "wav";
   const sttSampleRate = num(env, "STT_SAMPLE_RATE", 16000);
   if (sttSampleRate !== 8000 && sttSampleRate !== 16000) throw new ConfigError("STT_SAMPLE_RATE must be 8000 or 16000");
@@ -381,7 +383,7 @@ export function loadConfig(env: Env = process.env): Config {
     contacts: env.CONTACTS_LOOKUP_URL
       ? { url: assertSecureUrl(env.CONTACTS_LOOKUP_URL, "CONTACTS_LOOKUP_URL", allowLoopback), authHeader: env.CONTACTS_AUTH_HEADER || undefined, authValue: env.CONTACTS_AUTH_VALUE || undefined }
       : undefined,
-    logLevel: (env.LOG_LEVEL as Config["logLevel"]) ?? "info",
+    logLevel,
     logTranscripts: bool(env, "LOG_TRANSCRIPTS", false),
   };
 }
